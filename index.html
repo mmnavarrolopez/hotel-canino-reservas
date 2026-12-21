@@ -126,10 +126,7 @@
             getAuth, 
             signInAnonymously, 
             signInWithCustomToken, 
-            signInWithEmailAndPassword,
-            createUserWithEmailAndPassword,
-            onAuthStateChanged,
-            updatePassword
+            signInWithEmailAndPassword
         } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { 
             getFirestore, 
@@ -148,7 +145,6 @@
         // ==========================================
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'hotel-canino-app';
 
-        // Credenciales de Firebase del proyecto Hotel Canino
         const MANUAL_FIREBASE_CONFIG = {
             apiKey: "AIzaSyAGrqUKhL9aGuOQiinmMOoWZkxH_XHWTaI",
             authDomain: "hotel-canino-d1761.firebaseapp.com",
@@ -174,7 +170,6 @@
             isLocalFallback = true;
         }
 
-        // Default Dog Photos (Reliable Unsplash Portraits)
         const DEFAULT_DOGS_PHOTOS = [
             "https://images.unsplash.com/photo-1552053831-71594a27632d?auto=format&fit=crop&w=400&q=80",
             "https://images.unsplash.com/photo-1583511655857-d19b40a7a54e?auto=format&fit=crop&w=400&q=80",
@@ -288,6 +283,7 @@
             selectedCheckIn: null,
             selectedCheckOut: null,
             lateCheckout: false,
+            earlyCheckIn: false,
             clientCustomRate: '',
             
             // Firestore Synced Data
@@ -296,6 +292,7 @@
                 maxCapacity: 4,
                 nightlyRate: 0,
                 adaptationRate: 25000,
+                earlyCheckInFee: 25000,
                 depositPercentage: 50,
                 bankAlias: "HOTEL.CANINO.MP",
                 accountHolder: "Titular Hotel Canino",
@@ -383,7 +380,15 @@
             return nights;
         }
 
-        function calculateStayDetails(checkIn, checkOut, lateCheckout = false, customRateOverride = null) {
+        function getEarlyCheckInFeeAmount(earlyCheckIn = false, explicitFee = null) {
+            if (!earlyCheckIn) return 0;
+            if (explicitFee !== null && explicitFee !== undefined && explicitFee !== '') {
+                return Math.max(0, Number(explicitFee) || 0);
+            }
+            return Math.max(0, Number(state.settings.earlyCheckInFee ?? 25000));
+        }
+
+        function calculateStayDetails(checkIn, checkOut, lateCheckout = false, customRateOverride = null, earlyCheckIn = false, explicitEarlyFee = null) {
             const nights = getOccupiedNights(checkIn, checkOut, lateCheckout);
             const totalNights = nights.length;
             let specialNightsCount = 0;
@@ -394,7 +399,8 @@
             const parsedCustom = customRateOverride !== null && customRateOverride !== '' ? Number(customRateOverride) : NaN;
             const rate = !isNaN(parsedCustom) && parsedCustom > 0 ? parsedCustom : (Number(state.settings.nightlyRate) || 0);
             const specialNightExtraRate = rate;
-            const totalAmount = (totalNights * rate) + (specialNightsCount * specialNightExtraRate);
+            const earlyCheckInFee = getEarlyCheckInFeeAmount(earlyCheckIn, explicitEarlyFee);
+            const totalAmount = (totalNights * rate) + (specialNightsCount * specialNightExtraRate) + earlyCheckInFee;
             const depositPct = Number(state.settings.depositPercentage) || 50;
             const depositAmount = Math.round(totalAmount * (depositPct / 100));
             const balanceAmount = totalAmount - depositAmount;
@@ -403,6 +409,8 @@
                 nights,
                 rateUsed: rate,
                 specialNightExtraRate,
+                earlyCheckIn: Boolean(earlyCheckIn),
+                earlyCheckInFee,
                 totalNights,
                 normalNightsCount,
                 specialNightsCount,
@@ -671,96 +679,6 @@
                 const settingsSnap = await getDoc(getSettingsRef());
                 if (!settingsSnap.exists()) {
                     await setDoc(getSettingsRef(), state.settings);
-
-                    const d1In = addDays(getTodayStr(), 3);
-                    const d1Out = addDays(getTodayStr(), 7);
-                    const d2In = addDays(getTodayStr(), 4);
-                    const d2Out = addDays(getTodayStr(), 9);
-                    const d3In = addDays(getTodayStr(), 12);
-                    const d3Out = addDays(getTodayStr(), 15);
-
-                    const calc1 = calculateStayDetails(d1In, d1Out, false);
-                    const b1 = await addDoc(getBookingsCol(), {
-                        ownerName: "Camila Fernández",
-                        dogName: "Milo",
-                        dogPhotoUrl: DEFAULT_DOGS_PHOTOS[0],
-                        whatsapp: "5491145678901",
-                        checkIn: d1In,
-                        checkOut: d1Out,
-                        lateCheckout: false,
-                        notes: "Come 2 veces al día (8hs y 20hs). Le encanta jugar con pelotitas.",
-                        privateNotes: "Súper sociable y tranquilo. Ya hizo adaptación.",
-                        status: "confirmada",
-                        nightsCount: calc1.totalNights,
-                        specialNightsCount: calc1.specialNightsCount,
-                        totalAmount: calc1.totalAmount,
-                        depositAmount: calc1.depositAmount,
-                        depositPaid: true,
-                        balancePaid: false,
-                        createdAt: new Date().toISOString()
-                    });
-
-                    await addDoc(getHostedDogsCol(), {
-                        dogName: "Milo",
-                        photoUrl: DEFAULT_DOGS_PHOTOS[0],
-                        checkIn: d1In,
-                        checkOut: d1Out,
-                        lateCheckout: false,
-                        status: "confirmada",
-                        bookingId: b1.id
-                    });
-
-                    const calc2 = calculateStayDetails(d2In, d2Out, false);
-                    const b2 = await addDoc(getBookingsCol(), {
-                        ownerName: "Martín Gómez",
-                        dogName: "Luna",
-                        dogPhotoUrl: DEFAULT_DOGS_PHOTOS[1],
-                        whatsapp: "5491198765432",
-                        checkIn: d2In,
-                        checkOut: d2Out,
-                        lateCheckout: false,
-                        notes: "Duerme en su mantita. Muy cariñosa con otros perritos.",
-                        privateNotes: "Vacunas al día verificadas.",
-                        status: "confirmada",
-                        nightsCount: calc2.totalNights,
-                        specialNightsCount: calc2.specialNightsCount,
-                        totalAmount: calc2.totalAmount,
-                        depositAmount: calc2.depositAmount,
-                        depositPaid: true,
-                        balancePaid: false,
-                        createdAt: new Date().toISOString()
-                    });
-
-                    await addDoc(getHostedDogsCol(), {
-                        dogName: "Luna",
-                        photoUrl: DEFAULT_DOGS_PHOTOS[1],
-                        checkIn: d2In,
-                        checkOut: d2Out,
-                        lateCheckout: false,
-                        status: "confirmada",
-                        bookingId: b2.id
-                    });
-
-                    const calc3 = calculateStayDetails(d3In, d3Out, false);
-                    await addDoc(getBookingsCol(), {
-                        ownerName: "Sofía Rojas",
-                        dogName: "Toby",
-                        dogPhotoUrl: DEFAULT_DOGS_PHOTOS[2],
-                        whatsapp: "5491133445566",
-                        checkIn: d3In,
-                        checkOut: d3Out,
-                        lateCheckout: false,
-                        notes: "Primera vez que se queda. Ya hicimos la jornada de adaptación.",
-                        privateNotes: "Falta confirmar transferencia de seña.",
-                        status: "pendiente_confirmacion",
-                        nightsCount: calc3.totalNights,
-                        specialNightsCount: calc3.specialNightsCount,
-                        totalAmount: calc3.totalAmount,
-                        depositAmount: calc3.depositAmount,
-                        depositPaid: false,
-                        balancePaid: false,
-                        createdAt: new Date().toISOString()
-                    });
                 }
             } catch (err) {
                 console.error("Error seeding data:", err);
@@ -970,24 +888,36 @@
             render();
         };
 
+        window.toggleEarlyCheckIn = function(checked) {
+            state.earlyCheckIn = Boolean(checked);
+            render();
+        };
+
         window.clearSelection = function() {
             state.selectedCheckIn = null;
             state.selectedCheckOut = null;
             state.lateCheckout = false;
+            state.earlyCheckIn = false;
             render();
         };
 
         window.updateClientCustomRate = function(val) {
             state.clientCustomRate = val;
             if (!state.selectedCheckIn || !state.selectedCheckOut) return;
-            const details = calculateStayDetails(state.selectedCheckIn, state.selectedCheckOut, state.lateCheckout, state.clientCustomRate);
+            const details = calculateStayDetails(
+                state.selectedCheckIn,
+                state.selectedCheckOut,
+                state.lateCheckout,
+                state.clientCustomRate,
+                state.earlyCheckIn
+            );
             const hasRate = details.rateUsed > 0;
             const calcBox = document.getElementById('live-price-summary');
             if (calcBox) {
                 calcBox.innerHTML = hasRate ? `
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
                         <div>
-                            <span class="text-cream-300">Total estadía (${details.totalNights} ${details.totalNights === 1 ? 'noche' : 'noches'}):</span>
+                            <span class="text-cream-300">Total estadía (${details.totalNights} ${details.totalNights === 1 ? 'noche' : 'noches'}${details.earlyCheckIn ? ' + ingreso <10hs' : ''}):</span>
                             <span class="font-bold text-base ml-1 text-white">${formatCurrency(details.totalAmount)}</span>
                         </div>
                         <div class="bg-terracotta-500/20 border border-terracotta-400/40 px-3.5 py-1.5 rounded-xl">
@@ -1011,10 +941,11 @@
                 `• Perrito: *${booking.dogName}*\n` +
                 `• Tutor: ${booking.ownerName}\n` +
                 (booking.whatsapp ? `• WhatsApp cliente: ${booking.whatsapp}\n` : '') +
-                `• Ingreso: ${formatFullDate(booking.checkIn)} (desde 12:00 hs)\n` +
+                `• Ingreso: ${formatFullDate(booking.checkIn)} ${booking.earlyCheckIn ? '(antes de las 10:00 hs)' : '(desde 12:00 hs)'}\n` +
                 `• Salida: ${formatFullDate(booking.checkOut)} ${booking.lateCheckout ? '(después de 13:00 hs)' : '(hasta 13:00 hs)'}\n` +
                 `• Noches: ${details.totalNights}\n` +
                 `• Noches especiales: ${specialNightsCount}\n` +
+                (booking.earlyCheckIn ? `• Ingreso antes de las 10:00 hs: +${formatCurrency(details.earlyCheckInFee)}\n` : '') +
                 (hasRate
                     ? `• Tarifa por noche acordada: ${formatCurrency(details.rateUsed)}\n` +
                       `• Total estadía: ${formatCurrency(details.totalAmount)}\n` +
@@ -1045,8 +976,15 @@
             const notes = document.getElementById('req-notes').value.trim();
             const accepted = document.getElementById('req-terms').checked;
             const photoInput = document.getElementById('req-dog-photo');
+            const earlyCheckIn = Boolean(document.getElementById('req-early-checkin')?.checked ?? state.earlyCheckIn);
 
-            const details = calculateStayDetails(state.selectedCheckIn, state.selectedCheckOut, state.lateCheckout, state.clientCustomRate);
+            const details = calculateStayDetails(
+                state.selectedCheckIn,
+                state.selectedCheckOut,
+                state.lateCheckout,
+                state.clientCustomRate,
+                earlyCheckIn
+            );
             if (!details.rateUsed || details.rateUsed <= 0) {
                 showToast("Ingresá el precio por noche acordado por WhatsApp antes de solicitar la reserva.", "warning");
                 const rateInput = document.getElementById('client-custom-rate');
@@ -1093,6 +1031,8 @@
                     checkIn: state.selectedCheckIn,
                     checkOut: state.selectedCheckOut,
                     lateCheckout: state.lateCheckout,
+                    earlyCheckIn: details.earlyCheckIn,
+                    earlyCheckInFee: details.earlyCheckInFee,
                     notes,
                     privateNotes: "",
                     status: "pendiente_confirmacion",
@@ -1120,6 +1060,7 @@
 
                 showBookingConfirmationModal(newBooking, details, notif);
                 state.clientCustomRate = '';
+                state.earlyCheckIn = false;
             } catch (err) {
                 console.error("Error creating booking:", err);
                 showToast("Ocurrió un error al enviar tu solicitud. Intentá nuevamente.", "error");
@@ -1151,7 +1092,7 @@
                 <div class="mt-5 bg-cream-100 rounded-2xl p-4 border border-cream-300 space-y-2 text-sm">
                     <div class="flex justify-between">
                         <span class="text-brown-600">Check-in:</span>
-                        <span class="font-bold text-brown-900">${formatFullDate(booking.checkIn)} (12:00 hs)</span>
+                        <span class="font-bold text-brown-900">${formatFullDate(booking.checkIn)} ${booking.earlyCheckIn ? '(Antes 10:00 hs)' : '(12:00 hs)'}</span>
                     </div>
                     <div class="flex justify-between">
                         <span class="text-brown-600">Check-out:</span>
@@ -1161,6 +1102,12 @@
                         <span class="text-brown-600">Estadía total:</span>
                         <span class="font-bold text-brown-900">${details.totalNights} ${details.totalNights === 1 ? 'noche' : 'noches'}</span>
                     </div>
+                    ${booking.earlyCheckIn ? `
+                        <div class="flex justify-between">
+                            <span class="text-brown-600">Ingreso antes de las 10:00 hs:</span>
+                            <span class="font-bold text-terracotta-600">+${formatCurrency(details.earlyCheckInFee)}</span>
+                        </div>
+                    ` : ''}
                     ${hasRate ? `
                         <div class="flex justify-between">
                             <span class="text-brown-600">Tarifa por noche:</span>
@@ -1297,6 +1244,8 @@
                 `;
             }
 
+            const earlyFeeDisplay = formatCurrency(state.settings.earlyCheckInFee ?? 25000);
+
             return `
                 <div class="bg-white rounded-3xl p-4 sm:p-6 shadow-sm border border-cream-300">
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -1353,18 +1302,34 @@
                         </div>
                     </div>
 
-                    <div class="mt-4 bg-cream-100 rounded-2xl p-3.5 border border-cream-300 flex items-start gap-3">
-                        <input 
-                            type="checkbox" 
-                            id="late-checkout-toggle" 
-                            ${state.lateCheckout ? 'checked' : ''} 
-                            onchange="toggleLateCheckout(this.checked)"
-                            class="mt-1 w-4 h-4 rounded text-brown-700 focus:ring-terracotta-500 accent-brown-700 cursor-pointer"
-                        >
-                        <label for="late-checkout-toggle" class="text-xs sm:text-sm text-brown-800 cursor-pointer leading-snug">
-                            <strong>¿Retirás a tu perrito después de las 13:00 hs?</strong>
-                            <span class="block text-brown-600 text-xs mt-0.5">El check-out estándar es hasta la 1 pm. Si se retira más tarde, se suma automáticamente 1 noche adicional.</span>
-                        </label>
+                    <div class="mt-4 space-y-2.5">
+                        <div class="bg-cream-100 rounded-2xl p-3.5 border border-cream-300 flex items-start gap-3">
+                            <input 
+                                type="checkbox" 
+                                id="early-checkin-toggle" 
+                                ${state.earlyCheckIn ? 'checked' : ''} 
+                                onchange="toggleEarlyCheckIn(this.checked)"
+                                class="mt-1 w-4 h-4 rounded text-brown-700 focus:ring-terracotta-500 accent-brown-700 cursor-pointer"
+                            >
+                            <label for="early-checkin-toggle" class="text-xs sm:text-sm text-brown-800 cursor-pointer leading-snug">
+                                <strong>¿Ingresás antes de las 10:00 hs? (+${earlyFeeDisplay})</strong>
+                                <span class="block text-brown-600 text-xs mt-0.5">Entre las 10:00 y las 13:00 hs podés dejarlo sin costo adicional.</span>
+                            </label>
+                        </div>
+
+                        <div class="bg-cream-100 rounded-2xl p-3.5 border border-cream-300 flex items-start gap-3">
+                            <input 
+                                type="checkbox" 
+                                id="late-checkout-toggle" 
+                                ${state.lateCheckout ? 'checked' : ''} 
+                                onchange="toggleLateCheckout(this.checked)"
+                                class="mt-1 w-4 h-4 rounded text-brown-700 focus:ring-terracotta-500 accent-brown-700 cursor-pointer"
+                            >
+                            <label for="late-checkout-toggle" class="text-xs sm:text-sm text-brown-800 cursor-pointer leading-snug">
+                                <strong>¿Retirás a tu perrito después de las 13:00 hs?</strong>
+                                <span class="block text-brown-600 text-xs mt-0.5">El check-out estándar es hasta la 1 pm. Si se retira más tarde, se suma automáticamente 1 noche adicional.</span>
+                            </label>
+                        </div>
                     </div>
                 </div>
             `;
@@ -1429,12 +1394,13 @@
         }
 
         function renderServiceConditions() {
+            const earlyFeeDisplay = formatCurrency(state.settings.earlyCheckInFee ?? 25000);
             return `
                 <div class="bg-white rounded-3xl p-5 sm:p-7 shadow-sm border border-cream-300 space-y-6 animate-fade-in">
                     <div class="border-b border-cream-200 pb-4">
                         <h3 class="font-display font-extrabold text-xl text-brown-900">📌 DETALLES DEL HOTEL CANINO</h3>
                         <div class="mt-3 space-y-2.5 text-sm text-brown-800 leading-relaxed">
-                            <p>🕛 <strong>Check-in:</strong> A partir del mediodía. (Si necesitan dejar a su perrito antes, se coordina 🐶💛).</p>
+                            <p>🕛 <strong>Check-in:</strong> A partir de las 13:00 hs. Entre las 10:00 y las 13:00 hs podés dejarlo sin cargo; si es <strong>antes de las 10:00 hs</strong>, tiene un recargo de <strong>${earlyFeeDisplay}</strong> 🐶💛.</p>
                             <p>🕐 <strong>Check-out:</strong> Hasta la 1 pm del día siguiente.</p>
                             <p class="bg-cream-100 p-3 rounded-xl border border-cream-300 text-xs sm:text-sm">
                                 👉 Esto significa que la estadía se cobra por noche completa. Si la retirada es después de la 1 pm, automáticamente se suma una noche adicional, ya que el perrito ocupa el espacio y el cuidado correspondiente a una nueva jornada.
@@ -1499,9 +1465,16 @@
                 `;
             }
 
-            const details = calculateStayDetails(state.selectedCheckIn, state.selectedCheckOut, state.lateCheckout, state.clientCustomRate);
+            const details = calculateStayDetails(
+                state.selectedCheckIn,
+                state.selectedCheckOut,
+                state.lateCheckout,
+                state.clientCustomRate,
+                state.earlyCheckIn
+            );
             const hasRate = details.rateUsed > 0;
             const inputVal = state.clientCustomRate !== '' ? state.clientCustomRate : (Number(state.settings.nightlyRate) > 0 ? state.settings.nightlyRate : '');
+            const earlyFeeDisplay = formatCurrency(state.settings.earlyCheckInFee ?? 25000);
 
             return `
                 <div class="bg-brown-800 text-white rounded-3xl p-5 sm:p-6 shadow-lg animate-fade-in">
@@ -1519,7 +1492,7 @@
                         <div>
                             <span class="text-[11px] uppercase tracking-wider text-cream-300 block">Ingreso (Check-in)</span>
                             <span class="font-bold text-sm sm:text-base">${formatDisplayDate(state.selectedCheckIn)}</span>
-                            <span class="text-[11px] text-terracotta-400 block">Desde 12:00 hs</span>
+                            <span class="text-[11px] text-terracotta-400 block">${state.earlyCheckIn ? `Antes de 10:00 hs (+${earlyFeeDisplay})` : 'Desde 12:00 hs'}</span>
                         </div>
                         <div>
                             <span class="text-[11px] uppercase tracking-wider text-cream-300 block">Salida (Check-out)</span>
@@ -1557,7 +1530,7 @@
                         ${hasRate ? `
                             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
                                 <div>
-                                    <span class="text-cream-300">Total estadía (${details.totalNights} ${details.totalNights === 1 ? 'noche' : 'noches'}):</span>
+                                    <span class="text-cream-300">Total estadía (${details.totalNights} ${details.totalNights === 1 ? 'noche' : 'noches'}${details.earlyCheckIn ? ' + ingreso <10hs' : ''}):</span>
                                     <span class="font-bold text-base ml-1 text-white">${formatCurrency(details.totalAmount)}</span>
                                 </div>
                                 <div class="bg-terracotta-500/20 border border-terracotta-400/40 px-3.5 py-1.5 rounded-xl">
@@ -1611,6 +1584,14 @@
                             <input type="text" readonly value="${formatFullDate(state.selectedCheckOut)}" class="w-full px-4 py-3 rounded-xl bg-cream-200/70 border border-cream-300 text-brown-700 font-semibold text-sm cursor-not-allowed">
                         </div>
                     </div>
+
+                    <label class="flex items-start gap-2.5 p-3 rounded-xl bg-cream-100 border border-cream-300 cursor-pointer">
+                        <input type="checkbox" id="req-early-checkin" ${state.earlyCheckIn ? 'checked' : ''} onchange="toggleEarlyCheckIn(this.checked)" class="mt-0.5 w-4 h-4 rounded accent-brown-700 cursor-pointer">
+                        <div class="text-xs text-brown-800">
+                            <span class="font-bold">Ingreso antes de las 10:00 hs (+${earlyFeeDisplay})</span>
+                            <p class="text-[11px] text-brown-600">Entre las 10:00 y las 13:00 hs no tiene recargo.</p>
+                        </div>
+                    </label>
 
                     <div>
                         <label class="block text-xs font-bold text-brown-800 mb-1">Observaciones importantes sobre el perrito</label>
@@ -1869,6 +1850,7 @@
         window.openEditBookingModal = function(bookingId) {
             const b = state.bookings.find(item => item.id === bookingId);
             if (!b) return;
+            const earlyFeeDisplay = formatCurrency(b.earlyCheckInFee ?? state.settings.earlyCheckInFee ?? 25000);
 
             openModal(`
                 <div class="flex items-center justify-between mb-4">
@@ -1902,9 +1884,15 @@
                             <input type="date" id="edit-b-out" value="${b.checkOut}" required class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                         </div>
                     </div>
-                    <div class="flex items-center gap-2 bg-cream-100 p-3 rounded-xl border border-cream-300">
-                        <input type="checkbox" id="edit-b-late" ${b.lateCheckout ? 'checked' : ''} class="w-4 h-4 accent-brown-700">
-                        <label for="edit-b-late" class="text-xs font-semibold text-brown-800">Retiro después de las 13:00 hs (+1 noche)</label>
+                    <div class="space-y-2">
+                        <div class="flex items-center gap-2 bg-cream-100 p-3 rounded-xl border border-cream-300">
+                            <input type="checkbox" id="edit-b-early" ${b.earlyCheckIn ? 'checked' : ''} class="w-4 h-4 accent-brown-700">
+                            <label for="edit-b-early" class="text-xs font-semibold text-brown-800">Ingreso antes de las 10:00 hs (+${earlyFeeDisplay})</label>
+                        </div>
+                        <div class="flex items-center gap-2 bg-cream-100 p-3 rounded-xl border border-cream-300">
+                            <input type="checkbox" id="edit-b-late" ${b.lateCheckout ? 'checked' : ''} class="w-4 h-4 accent-brown-700">
+                            <label for="edit-b-late" class="text-xs font-semibold text-brown-800">Retiro después de las 13:00 hs (+1 noche)</label>
+                        </div>
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-brown-700 mb-1">Fotografía del perrito (para vista pública)</label>
@@ -1933,6 +1921,7 @@
             const whatsapp = document.getElementById('edit-b-whatsapp').value.trim();
             const checkIn = document.getElementById('edit-b-in').value;
             const checkOut = document.getElementById('edit-b-out').value;
+            const earlyCheckIn = document.getElementById('edit-b-early').checked;
             const lateCheckout = document.getElementById('edit-b-late').checked;
             const privateNotes = document.getElementById('edit-b-private').value.trim();
             const fileInput = document.getElementById('edit-b-photo-file');
@@ -1955,13 +1944,22 @@
                 photoUrl = await compressImageToDataURL(fileInput.files[0]);
             }
 
-            const details = calculateStayDetails(checkIn, checkOut, lateCheckout, b.nightlyRateApplied || null);
+            const details = calculateStayDetails(
+                checkIn,
+                checkOut,
+                lateCheckout,
+                b.nightlyRateApplied || null,
+                earlyCheckIn,
+                earlyCheckIn ? (b.earlyCheckInFee ?? state.settings.earlyCheckInFee ?? 25000) : 0
+            );
             const updates = {
                 dogName,
                 ownerName,
                 whatsapp,
                 checkIn,
                 checkOut,
+                earlyCheckIn,
+                earlyCheckInFee: details.earlyCheckInFee,
                 lateCheckout,
                 privateNotes,
                 dogPhotoUrl: photoUrl,
@@ -2133,6 +2131,8 @@
                 checkIn,
                 checkOut,
                 lateCheckout,
+                earlyCheckIn: false,
+                earlyCheckInFee: 0,
                 notes: "Reserva cargada manualmente desde el panel.",
                 privateNotes: "",
                 nightlyRateApplied: details.rateUsed,
@@ -2284,6 +2284,7 @@
                 maxCapacity: Math.max(1, parseInt(document.getElementById('set-capacity').value) || 4),
                 nightlyRate: Math.max(0, parseFloat(document.getElementById('set-nightly').value) || 0),
                 adaptationRate: Math.max(0, parseFloat(document.getElementById('set-adaptation').value) || 25000),
+                earlyCheckInFee: Math.max(0, parseFloat(document.getElementById('set-early-checkin-fee').value) || 25000),
                 depositPercentage: Math.min(100, Math.max(1, parseInt(document.getElementById('set-deposit').value) || 50)),
                 bankAlias: document.getElementById('set-alias').value.trim(),
                 accountHolder: document.getElementById('set-holder').value.trim(),
@@ -2497,6 +2498,7 @@
                                 const specialNightsVal = b.specialNightsCount ?? 0;
                                 const totalVal = b.totalAmount ?? 0;
                                 const depositVal = b.depositAmount ?? 0;
+                                const earlyFeeVal = b.earlyCheckInFee ?? state.settings.earlyCheckInFee ?? 25000;
                                 return `
                                     <div class="bg-white rounded-3xl p-5 border border-cream-300 shadow-xs flex flex-col justify-between space-y-4">
                                         <div>
@@ -2516,6 +2518,7 @@
                                                     <span class="text-brown-600">Fechas:</span>
                                                     <span class="font-bold text-brown-900">${formatFullDate(b.checkIn)} → ${formatFullDate(b.checkOut)} (${nightsVal} ${nightsVal === 1 ? 'noche' : 'noches'})</span>
                                                 </div>
+                                                ${b.earlyCheckIn ? `<div class="text-terracotta-600 font-semibold">• Ingreso antes de las 10:00 hs (+${formatCurrency(earlyFeeVal)})</div>` : ''}
                                                 ${specialNightsVal > 0 ? `<div class="text-terracotta-600 font-semibold">• Incluye ${specialNightsVal} ${specialNightsVal === 1 ? 'noche especial' : 'noches especiales'} (2x)</div>` : ''}
                                                 ${b.lateCheckout ? `<div class="text-terracotta-600 font-semibold">• Retiro después de las 13:00 hs (+1 noche incluida)</div>` : ''}
                                                 <div class="flex justify-between">
@@ -2629,12 +2632,24 @@
 
             let cells = '';
             for (let i = 0; i < firstDay; i++) {
-                cells += `<div class="min-h-[70px] sm:min-h-[85px] bg-cream-50/40 rounded-xl"></div>`;
+                cells += `<div class="min-h-[76px] sm:min-h-[85px] bg-cream-50/40 rounded-xl"></div>`;
             }
 
             for (let d = 1; d <= daysInMonth; d++) {
                 const ds = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
                 const occ = getDateOccupancy(ds);
+
+                const checkoutConfirmed = state.bookings.filter(b =>
+                    (b.status === 'confirmada' || b.status === 'en_estadia') &&
+                    b.checkOut === ds &&
+                    !occ.confirmedBookings.some(x => x.id === b.id)
+                );
+                const checkoutPending = state.bookings.filter(b =>
+                    (b.status === 'pendiente_confirmacion' || b.status === 'pendiente_sena') &&
+                    b.checkOut === ds &&
+                    !occ.pendingBookings.some(x => x.id === b.id)
+                );
+
                 let bg = "bg-white border-cream-300";
                 if (occ.isBlocked) bg = "bg-slate-200/80 border-slate-400";
                 else if (occ.isFull) bg = "bg-busystatus-100 border-busystatus-500/40";
@@ -2642,15 +2657,17 @@
                 else if (occ.pendingCount > 0) bg = "bg-amberstatus-100/70 border-amberstatus-500/40";
 
                 cells += `
-                    <div class="min-h-[70px] sm:min-h-[85px] p-1.5 sm:p-2 rounded-xl border ${bg} flex flex-col justify-between text-xs">
-                        <div class="flex items-center justify-between">
+                    <div class="min-h-[76px] sm:min-h-[85px] p-1.5 sm:p-2 rounded-xl border ${bg} flex flex-col justify-between text-xs">
+                        <div class="flex items-center justify-between gap-1">
                             <span class="font-bold text-brown-900">${d}</span>
                             <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/80 text-brown-700">${occ.confirmedCount}/${occ.maxCap}</span>
                         </div>
                         <div class="space-y-0.5 mt-1 overflow-hidden">
                             ${occ.isBlocked ? `<span class="block text-[10px] font-bold text-slate-700 truncate">🚫 ${occ.isBlocked.reason}</span>` : ''}
                             ${occ.confirmedBookings.map(b => `<span class="block text-[10px] font-bold text-sage-600 truncate">🐶 ${b.dogName}</span>`).join('')}
+                            ${checkoutConfirmed.map(b => `<span class="block text-[10px] font-bold text-sage-600/80 truncate" title="Sale hoy (Check-out)">🐶 ${b.dogName} (sale)</span>`).join('')}
                             ${occ.pendingBookings.map(b => `<span class="block text-[10px] font-semibold text-amberstatus-600 truncate">⏳ ${b.dogName}</span>`).join('')}
+                            ${checkoutPending.map(b => `<span class="block text-[10px] font-semibold text-amberstatus-600/80 truncate" title="Sale hoy (Check-out)">⏳ ${b.dogName} (sale)</span>`).join('')}
                         </div>
                     </div>
                 `;
@@ -2658,25 +2675,34 @@
 
             return `
                 <div class="space-y-5 animate-fade-in">
-                    <div class="bg-white rounded-3xl p-5 sm:p-6 border border-cream-300 shadow-xs">
-                        <div class="flex items-center justify-between mb-4">
-                            <h3 class="font-display font-extrabold text-lg sm:text-xl text-brown-900">Calendario de Ocupación</h3>
-                            <div class="flex items-center gap-1.5">
+                    <div class="bg-white rounded-3xl p-4 sm:p-6 border border-cream-300 shadow-xs">
+                        <div class="flex items-center justify-between gap-2 mb-3">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <h3 class="font-display font-extrabold text-lg sm:text-xl text-brown-900">Calendario de Ocupación</h3>
+                                <span class="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cream-100 border border-cream-300 text-[10px] font-bold text-brown-700">
+                                    <i data-lucide="move-horizontal" class="w-3 h-3"></i> Deslizá a los lados
+                                </span>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
                                 <button onclick="changeAdminMonth(-1)" class="p-2 rounded-xl bg-cream-100 hover:bg-cream-200 text-brown-800">
                                     <i data-lucide="chevron-left" class="w-4 h-4"></i>
                                 </button>
-                                <span class="font-display font-bold text-sm min-w-[120px] text-center">${MONTH_NAMES[month]} ${year}</span>
+                                <span class="font-display font-bold text-xs sm:text-sm min-w-[105px] sm:min-w-[120px] text-center">${MONTH_NAMES[month]} ${year}</span>
                                 <button onclick="changeAdminMonth(1)" class="p-2 rounded-xl bg-cream-100 hover:bg-cream-200 text-brown-800">
                                     <i data-lucide="chevron-right" class="w-4 h-4"></i>
                                 </button>
                             </div>
                         </div>
 
-                        <div class="grid grid-cols-7 gap-1.5 mb-1.5 text-center">
-                            ${DAY_NAMES_SHORT.map(dn => `<div class="text-xs font-bold text-brown-600">${dn}</div>`).join('')}
-                        </div>
-                        <div class="grid grid-cols-7 gap-1.5">
-                            ${cells}
+                        <div class="w-full overflow-x-auto pb-2">
+                            <div class="min-w-[640px] lg:min-w-0">
+                                <div class="grid grid-cols-7 gap-1.5 mb-1.5 text-center">
+                                    ${DAY_NAMES_SHORT.map(dn => `<div class="text-xs font-bold text-brown-600">${dn}</div>`).join('')}
+                                </div>
+                                <div class="grid grid-cols-7 gap-1.5">
+                                    ${cells}
+                                </div>
+                            </div>
                         </div>
                     </div>
 
@@ -2731,6 +2757,10 @@
                             <div>
                                 <label class="block text-xs font-bold text-brown-700 mb-1">Precio día de adaptación ($)</label>
                                 <input type="number" id="set-adaptation" min="0" step="100" value="${s.adaptationRate}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 font-bold">
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-brown-700 mb-1">Recargo ingreso antes de las 10:00 hs ($)</label>
+                                <input type="number" id="set-early-checkin-fee" min="0" step="500" value="${s.earlyCheckInFee ?? 25000}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 font-bold">
                             </div>
                             <div>
                                 <label class="block text-xs font-bold text-brown-700 mb-1">Porcentaje de seña (%)</label>
