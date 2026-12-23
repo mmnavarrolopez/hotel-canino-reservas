@@ -467,20 +467,39 @@
                 window.open(webMpUrl, '_blank', 'noopener,noreferrer');
             }
         };
-        window.sendReviewWhatsApp = function(bookingId) {
+        function buildReviewWhatsAppUrl(bookingId) {
             const booking = state.bookings.find(b => b.id === bookingId);
-            if (!booking) return;
+            if (!booking) return null;
             const cleanPhone = resolveBookingWhatsApp(booking);
             const mapsUrl = (state.settings.googleMapsReviewUrl || '').trim();
-            if (!cleanPhone) { showToast("Esta reserva no tiene un número de WhatsApp cargado.", "warning"); return; }
-            if (!mapsUrl) { showToast("Cargá tu enlace de reseñas de Google Maps en Tarifas y Config.", "warning"); return; }
+            if (!cleanPhone) { showToast("Esta reserva no tiene un número de WhatsApp cargado.", "warning"); return null; }
+            if (!mapsUrl) { showToast("Cargá tu enlace de reseñas de Google Maps en Tarifas y Config.", "warning"); return null; }
             let msg = (state.settings.reviewMessageTemplate || DEFAULT_REVIEW_TEMPLATE).trim()
                 .replace(/\{tutor\}/g, booking.ownerName || 'familia')
                 .replace(/\{perrito\}/g, booking.dogName || 'tu perrito')
                 .replace(/\{hotel\}/g, state.settings.hotelName || 'Hotel Canino')
                 .replace(/\{link_maps\}/g, mapsUrl);
             if (!msg.includes(mapsUrl)) msg = `${msg}\n\n${mapsUrl}`;
-            window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+            return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`;
+        }
+        function triggerWhatsAppAutoOpen(url) {
+            if (!url) return;
+            const link = document.createElement('a');
+            link.href = url;
+            link.target = '_blank';
+            link.rel = 'noopener,noreferrer';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => {
+                if (document.visibilityState === 'visible') {
+                    window.location.href = url;
+                }
+            }, 350);
+        }
+        window.sendReviewWhatsApp = function(bookingId) {
+            const url = buildReviewWhatsAppUrl(bookingId);
+            triggerWhatsAppAutoOpen(url);
         };
         window.sendDepositConfirmedWhatsApp = function(bookingId) {
             const b = state.bookings.find(item => item.id === bookingId);
@@ -735,7 +754,6 @@
                 state.submitting = false; render();
             }
 
-            // Usar directamente el número configurado en Tarifas y Config. (limpiando + y símbolos)
             const cleanOwnerPhone = (state.settings.ownerWhatsapp || '').replace(/\D/g, '');
             if (cleanOwnerPhone) {
                 const msg =
@@ -1060,10 +1078,11 @@
             if ((newStatus === 'confirmada' || newStatus === 'en_estadia') && !isRangeAvailable(b.checkIn, b.checkOut, b.lateCheckout, b.id).valid) {
                 showToast("No se puede confirmar: sin cupo en esas fechas.", "error"); return;
             }
+            const reviewUrl = newStatus === 'finalizada' ? buildReviewWhatsAppUrl(bookingId) : null;
+            if (reviewUrl) triggerWhatsAppAutoOpen(reviewUrl);
             if (!isLocalFallback) await updateDoc(doc(getBookingsCol(), bookingId), { status: newStatus });
             else { b.status = newStatus; render(); }
             if (newStatus === 'confirmada' || newStatus === 'en_estadia') await syncBookingToHostedDog({ ...b, status: newStatus });
-            if (newStatus === 'finalizada') window.sendReviewWhatsApp(bookingId);
             showToast("Estado actualizado", "success");
         };
         window.toggleBookingPayment = async function(bookingId, field) {
