@@ -126,7 +126,8 @@
             getAuth, 
             signInAnonymously, 
             signInWithCustomToken, 
-            signInWithEmailAndPassword
+            signInWithEmailAndPassword,
+            onAuthStateChanged
         } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { 
             getFirestore, 
@@ -178,6 +179,62 @@
         ];
 
         const DEFAULT_REVIEW_TEMPLATE = "¡Hola {tutor}! 🐾 Gracias por confiar en {hotel} para la estadía de {perrito}, ¡un gusto atenderlos! Nos ayudaría un montón tu calificación y comentario acá: {link_maps}";
+
+        const COUNTRY_CODES = [
+            { code: '54', label: '🇦🇷 +54' },
+            { code: '591', label: '🇧🇴 +591' },
+            { code: '598', label: '🇺🇾 +598' },
+            { code: '56', label: '🇨🇱 +56' },
+            { code: '55', label: '🇧🇷 +55' },
+            { code: '1', label: '🇺🇸 +1' },
+            { code: '34', label: '🇪🇸 +34' }
+        ];
+
+        function buildWhatsAppNumber(countryCode, rawNumber) {
+            const code = String(countryCode || '54').replace(/\D/g, '');
+            let local = String(rawNumber || '').replace(/\D/g, '');
+            if (!local) return '';
+
+            if (local.startsWith(code) && local.length > 10) {
+                return local;
+            }
+            if (local.startsWith('0')) local = local.slice(1);
+
+            if (code === '54') {
+                const arLocal = local.startsWith('9') ? local : `9${local}`;
+                return `54${arLocal}`;
+            }
+            return `${code}${local}`;
+        }
+
+        function parseWhatsAppNumber(fullNumber) {
+            const digits = String(fullNumber || '').replace(/\D/g, '');
+            if (!digits) return { countryCode: '54', localNumber: '' };
+
+            if (digits.startsWith('549')) {
+                return { countryCode: '54', localNumber: digits.slice(3) };
+            }
+            if (digits.startsWith('54') && digits.length >= 12) {
+                return { countryCode: '54', localNumber: digits.slice(2) };
+            }
+            for (const c of COUNTRY_CODES) {
+                if (c.code !== '54' && digits.startsWith(c.code) && digits.length > c.code.length + 6) {
+                    return { countryCode: c.code, localNumber: digits.slice(c.code.length) };
+                }
+            }
+            return { countryCode: '54', localNumber: digits };
+        }
+
+        function formatWhatsAppPhone(rawPhone) {
+            const parsed = parseWhatsAppNumber(rawPhone);
+            return buildWhatsAppNumber(parsed.countryCode, parsed.localNumber);
+        }
+
+        function renderCountryCodeOptions(selectedCode = '54') {
+            return COUNTRY_CODES.map(c =>
+                `<option value="${c.code}" ${String(selectedCode) === c.code ? 'selected' : ''}>${c.label}</option>`
+            ).join('');
+        }
 
         // ==========================================
         // 1B. ADMIN SESSION PERSISTENCE (7-DAY TIMEOUT)
@@ -630,7 +687,7 @@
             const booking = state.bookings.find(b => b.id === bookingId);
             if (!booking) return;
 
-            const cleanPhone = (booking.whatsapp || '').replace(/\D/g, '');
+            const cleanPhone = formatWhatsAppPhone(booking.whatsapp || '');
             const mapsUrl = (state.settings.googleMapsReviewUrl || '').trim();
             const rawTemplate = (state.settings.reviewMessageTemplate || DEFAULT_REVIEW_TEMPLATE).trim();
 
@@ -685,7 +742,11 @@
             }
         }
 
+        let listenersStarted = false;
         function setupRealtimeListeners() {
+            if (listenersStarted) return;
+            listenersStarted = true;
+
             if (isLocalFallback) {
                 state.dataLoaded = true;
                 document.getElementById('loading-screen').classList.add('hidden');
@@ -750,20 +811,32 @@
                 setupRealtimeListeners();
                 return;
             }
-            try {
-                if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-                    await signInWithCustomToken(auth, __initial_auth_token);
+
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    state.user = user;
+                    // Si ya es una sesión real de Admin, mantenerla intacta y no pisar con anónimo
+                    if (!user.isAnonymous && state.isAdminAuthenticated) {
+                        await seedInitialDataIfNeeded();
+                        setupRealtimeListeners();
+                        return;
+                    }
+                    await seedInitialDataIfNeeded();
+                    setupRealtimeListeners();
                 } else {
-                    await signInAnonymously(auth);
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    } catch (error) {
+                        console.error("Auth initialization error:", error);
+                        document.getElementById('loading-screen').classList.add('hidden');
+                        showToast("Error conectando con la base de datos", "error");
+                    }
                 }
-                state.user = auth.currentUser;
-                await seedInitialDataIfNeeded();
-                setupRealtimeListeners();
-            } catch (error) {
-                console.error("Auth initialization error:", error);
-                document.getElementById('loading-screen').classList.add('hidden');
-                showToast("Error conectando con la base de datos", "error");
-            }
+            });
         }
 
         // ==========================================
@@ -972,7 +1045,9 @@
 
             const ownerName = document.getElementById('req-owner-name').value.trim();
             const dogName = document.getElementById('req-dog-name').value.trim();
-            const whatsapp = document.getElementById('req-whatsapp').value.trim();
+            const waCountryCode = document.getElementById('req-wa-country')?.value || '54';
+            const waLocalNumber = document.getElementById('req-whatsapp').value.trim();
+            const whatsapp = waLocalNumber ? buildWhatsAppNumber(waCountryCode, waLocalNumber) : '';
             const notes = document.getElementById('req-notes').value.trim();
             const accepted = document.getElementById('req-terms').checked;
             const photoInput = document.getElementById('req-dog-photo');
@@ -1576,7 +1651,12 @@
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <div>
                             <label class="block text-xs font-bold text-brown-800 mb-1">WhatsApp de contacto <span class="text-brown-600 font-normal">(opcional)</span></label>
-                            <input type="tel" id="req-whatsapp" placeholder="Ej. 700 12345" class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-sm">
+                            <div class="flex gap-1.5">
+                                <select id="req-wa-country" class="px-2 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-xs font-bold shrink-0">
+                                    ${renderCountryCodeOptions('54')}
+                                </select>
+                                <input type="tel" id="req-whatsapp" placeholder="Ej. 1165933331" class="w-full px-3 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-sm">
+                            </div>
                         </div>
                         <div>
                             <label class="block text-xs font-bold text-brown-800 mb-1">Fecha de ingreso</label>
@@ -1814,7 +1894,7 @@
                 }
 
                 if (newStatus === 'finalizada') {
-                    const cleanPhone = (booking.whatsapp || '').replace(/\D/g, '');
+                    const cleanPhone = formatWhatsAppPhone(booking.whatsapp || '');
                     const mapsUrl = (state.settings.googleMapsReviewUrl || '').trim();
                     if (!cleanPhone) {
                         showToast("Estadía finalizada. La reserva no tiene WhatsApp cargado para enviar reseña.", "warning");
@@ -1854,6 +1934,7 @@
             const b = state.bookings.find(item => item.id === bookingId);
             if (!b) return;
             const earlyFeeDisplay = formatCurrency(b.earlyCheckInFee ?? state.settings.earlyCheckInFee ?? 25000);
+            const parsedWa = parseWhatsAppNumber(b.whatsapp || '');
 
             openModal(`
                 <div class="flex items-center justify-between mb-4">
@@ -1875,7 +1956,12 @@
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-brown-700 mb-1">WhatsApp del tutor (para confirmaciones o link de reseña)</label>
-                        <input type="tel" id="edit-b-whatsapp" value="${b.whatsapp || ''}" placeholder="Ej. 5491145678901" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                        <div class="flex gap-2">
+                            <select id="edit-b-wa-country" class="px-2.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 text-xs font-bold shrink-0">
+                                ${renderCountryCodeOptions(parsedWa.countryCode)}
+                            </select>
+                            <input type="tel" id="edit-b-whatsapp" value="${parsedWa.localNumber}" placeholder="Ej. 1165933331" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                        </div>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
                         <div>
@@ -1921,7 +2007,9 @@
 
             const dogName = document.getElementById('edit-b-dog').value.trim();
             const ownerName = document.getElementById('edit-b-owner').value.trim();
-            const whatsapp = document.getElementById('edit-b-whatsapp').value.trim();
+            const waCountryCode = document.getElementById('edit-b-wa-country')?.value || '54';
+            const waLocalNumber = document.getElementById('edit-b-whatsapp').value.trim();
+            const whatsapp = waLocalNumber ? buildWhatsAppNumber(waCountryCode, waLocalNumber) : '';
             const checkIn = document.getElementById('edit-b-in').value;
             const checkOut = document.getElementById('edit-b-out').value;
             const earlyCheckIn = document.getElementById('edit-b-early').checked;
@@ -2496,7 +2584,7 @@
                     ` : `
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                             ${filtered.map(b => {
-                                const cleanWa = (b.whatsapp || '').replace(/\D/g, '');
+                                const cleanWa = formatWhatsAppPhone(b.whatsapp || '');
                                 const nightsVal = b.nightsCount ?? 0;
                                 const specialNightsVal = b.specialNightsCount ?? 0;
                                 const totalVal = b.totalAmount ?? 0;
