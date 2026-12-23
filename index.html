@@ -274,7 +274,7 @@
                 depositPercentage: 50,
                 bankAlias: "HOTEL.CANINO.MP",
                 accountHolder: "Titular Hotel Canino",
-                ownerWhatsapp: "59170000000",
+                ownerWhatsapp: "5491126556714",
                 ownerEmail: "reservas@hotelcanino.com",
                 googleMapsReviewUrl: "",
                 reviewMessageTemplate: DEFAULT_REVIEW_TEMPLATE,
@@ -680,10 +680,10 @@
                 else state.bookings.unshift({ id: 'local-' + Date.now(), ...newBooking });
 
                 const cleanOwnerPhone = (state.settings.ownerWhatsapp || '').replace(/\D/g, '');
-                const waUrl = `https://wa.me/${cleanOwnerPhone}?text=${encodeURIComponent(
+                const waUrl = cleanOwnerPhone ? `https://wa.me/${cleanOwnerPhone}?text=${encodeURIComponent(
                     `¡Hola ${state.settings.hotelName}! 🐶 Acabo de solicitar una reserva:\n• Perrito: *${dogName}*\n• Tutor: ${ownerName}\n• WhatsApp: ${whatsapp}\n• Ingreso: ${formatFullDate(newBooking.checkIn)}\n• Salida: ${formatFullDate(newBooking.checkOut)}\n• Total: ${formatCurrency(details.totalAmount)}\n• Seña (${state.settings.depositPercentage}%): ${formatCurrency(details.depositAmount)}`
-                )}`;
-                if (cleanOwnerPhone) window.open(waUrl, '_blank', 'noopener,noreferrer');
+                )}` : '';
+                if (waUrl) window.open(waUrl, '_blank', 'noopener,noreferrer');
                 showBookingConfirmationModal(newBooking, details, waUrl);
                 state.clientCustomRate = ''; state.earlyCheckIn = false;
             } catch (err) {
@@ -735,6 +735,7 @@
                 state.submitting = false; render();
             }
 
+            // Usar directamente el número configurado en Tarifas y Config. (limpiando + y símbolos)
             const cleanOwnerPhone = (state.settings.ownerWhatsapp || '').replace(/\D/g, '');
             if (cleanOwnerPhone) {
                 const msg =
@@ -742,6 +743,8 @@
                     `• Perrito: *${dogName}*\n• Tutor: ${ownerName}\n• Teléfono: ${whatsapp}\n` +
                     `• Fecha: ${formatFullDate(adaptationDate)} (14:00 a 18:00 hs)\n• Abono: ${formatCurrency(record.amount)}`;
                 window.open(`https://wa.me/${cleanOwnerPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+            } else {
+                showToast("Configurá el WhatsApp en Tarifas y Config. para redirigir.", "warning");
             }
             showToast("Día de adaptación registrado. ¡Recordá abonar por Mercado Pago! 🐾", "success");
         };
@@ -762,7 +765,7 @@
                     </button>
                 </div>
                 <div class="mt-4 space-y-2">
-                    <a href="${waUrl}" target="_blank" rel="noopener,noreferrer" class="w-full bg-sage-500 hover:bg-sage-600 text-white font-bold py-3 rounded-2xl flex items-center justify-center gap-2 text-sm">Notificar por WhatsApp</a>
+                    ${waUrl ? `<a href="${waUrl}" target="_blank" rel="noopener,noreferrer" class="w-full bg-sage-500 hover:bg-sage-600 text-white font-bold py-3 rounded-2xl flex items-center justify-center gap-2 text-sm">Notificar por WhatsApp</a>` : ''}
                     <button onclick="closeModal()" class="w-full bg-cream-200 text-brown-800 font-bold py-2.5 rounded-2xl text-xs">Cerrar</button>
                 </div>
             `);
@@ -1185,6 +1188,8 @@
         };
         window.saveSettingsForm = async function(e) {
             e.preventDefault();
+            const rawWa = document.getElementById('set-whatsapp').value.trim();
+            const cleanWa = rawWa.replace(/\D/g, '') || state.settings.ownerWhatsapp;
             const updated = {
                 ...state.settings,
                 hotelName: document.getElementById('set-hotel-name').value.trim() || "Hotel Canino",
@@ -1195,7 +1200,7 @@
                 depositPercentage: Math.min(100, Math.max(1, parseInt(document.getElementById('set-deposit').value) || 50)),
                 bankAlias: document.getElementById('set-alias').value.trim(),
                 accountHolder: document.getElementById('set-holder').value.trim(),
-                ownerWhatsapp: document.getElementById('set-whatsapp').value.trim(),
+                ownerWhatsapp: cleanWa,
                 ownerEmail: document.getElementById('set-email').value.trim(),
                 googleMapsReviewUrl: document.getElementById('set-maps-url').value.trim(),
                 reviewMessageTemplate: document.getElementById('set-review-template').value.trim() || DEFAULT_REVIEW_TEMPLATE,
@@ -1420,7 +1425,7 @@
                         <input type="number" id="set-adaptation" value="${s.adaptationRate}" placeholder="Precio adaptación" class="px-3 py-2 rounded-xl bg-cream-50 border">
                         <input type="number" id="set-early-checkin-fee" value="${getEffectiveEarlyFee()}" placeholder="Recargo <10hs" class="px-3 py-2 rounded-xl bg-cream-50 border">
                         <input type="number" id="set-deposit" value="${s.depositPercentage}" placeholder="% Seña" class="px-3 py-2 rounded-xl bg-cream-50 border">
-                        <input type="text" id="set-whatsapp" value="${s.ownerWhatsapp}" placeholder="WhatsApp Hotel" class="px-3 py-2 rounded-xl bg-cream-50 border">
+                        <input type="text" id="set-whatsapp" value="${s.ownerWhatsapp}" placeholder="WhatsApp Hotel (solo dígitos, ej. 5491126556714)" class="px-3 py-2 rounded-xl bg-cream-50 border">
                         <input type="email" id="set-email" value="${s.ownerEmail || ''}" placeholder="Email" class="px-3 py-2 rounded-xl bg-cream-50 border">
                         <input type="text" id="set-alias" value="${s.bankAlias}" placeholder="Alias MP" class="px-3 py-2 rounded-xl bg-cream-50 border font-mono">
                         <input type="text" id="set-holder" value="${s.accountHolder}" placeholder="Titular" class="px-3 py-2 rounded-xl bg-cream-50 border">
