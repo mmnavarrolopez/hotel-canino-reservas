@@ -236,6 +236,20 @@
             return buildWhatsAppNumber(parsed.countryCode, parsed.localNumber);
         }
 
+        function resolveBookingWhatsApp(booking) {
+            if (!booking) return '';
+            if (booking.whatsapp && String(booking.whatsapp).trim()) {
+                return formatWhatsAppPhone(booking.whatsapp);
+            }
+            const dogNameNorm = (booking.dogName || '').trim().toLowerCase();
+            const ownerNameNorm = (booking.ownerName || '').trim().toLowerCase();
+            const dogMatch = state.hostedDogs.find(d =>
+                (dogNameNorm && (d.dogName || '').trim().toLowerCase() === dogNameNorm) ||
+                (ownerNameNorm && (d.ownerName || '').trim().toLowerCase() === ownerNameNorm)
+            );
+            return formatWhatsAppPhone(dogMatch?.whatsapp || '');
+        }
+
         function renderCountryCodeOptions(selectedCode = '54') {
             return COUNTRY_CODES.map(c =>
                 `<option value="${c.code}" ${String(selectedCode) === c.code ? 'selected' : ''}>${c.label}</option>`
@@ -328,6 +342,7 @@
 
         const state = {
             view: getInitialViewFromLocation(),
+            publicSection: 'stay', // 'stay' | 'adaptation'
             user: null,
             isAdminAuthenticated: initialAdminSession.isAuthenticated,
             savedAdminEmail: initialAdminSession.savedEmail,
@@ -365,6 +380,7 @@
                 adminPin: "hotelcanino2026"
             },
             bookings: [],
+            adaptationBookings: [],
             hostedDogs: [],
             blockedDates: [],
             
@@ -421,6 +437,24 @@
             return toDateStr(new Date());
         }
 
+        function getEffectiveEarlyFee(booking = null) {
+            const settingsFee = Math.max(0, Number(state.settings.earlyCheckInFee) || 25000);
+            if (!booking) return settingsFee;
+            const bFee = Number(booking.earlyCheckInFee);
+            return bFee > 0 ? bFee : settingsFee;
+        }
+
+        function getAdaptationDateBounds(checkInDateStr = null) {
+            const todayStr = getTodayStr();
+            const minDate = todayStr;
+            let maxDate = '';
+            if (checkInDateStr) {
+                const dayBeforeCheckIn = addDays(checkInDateStr, -1);
+                maxDate = dayBeforeCheckIn >= minDate ? dayBeforeCheckIn : minDate;
+            }
+            return { minDate, maxDate };
+        }
+
         function isSpecialDate(dateStr) {
             const mmdd = dateStr.slice(5);
             return state.settings.specialDates.includes(mmdd) || state.settings.specialDates.includes(dateStr);
@@ -442,10 +476,10 @@
 
         function getEarlyCheckInFeeAmount(earlyCheckIn = false, explicitFee = null) {
             if (!earlyCheckIn) return 0;
-            if (explicitFee !== null && explicitFee !== undefined && explicitFee !== '') {
-                return Math.max(0, Number(explicitFee) || 0);
+            if (explicitFee !== null && explicitFee !== undefined && explicitFee !== '' && Number(explicitFee) > 0) {
+                return Number(explicitFee);
             }
-            return Math.max(0, Number(state.settings.earlyCheckInFee ?? 25000));
+            return getEffectiveEarlyFee();
         }
 
         function calculateStayDetails(checkIn, checkOut, lateCheckout = false, customRateOverride = null, earlyCheckIn = false, explicitEarlyFee = null) {
@@ -659,7 +693,7 @@
 
         window.copyBookingPhone = function(bookingId) {
             const b = state.bookings.find(item => item.id === bookingId);
-            const clean = formatWhatsAppPhone(b?.whatsapp || '');
+            const clean = resolveBookingWhatsApp(b);
             if (!clean) {
                 showToast("No hay número guardado para copiar.", "warning");
                 return;
@@ -688,7 +722,7 @@
             const booking = state.bookings.find(b => b.id === bookingId);
             if (!booking) return;
 
-            const cleanPhone = formatWhatsAppPhone(booking.whatsapp || '');
+            const cleanPhone = resolveBookingWhatsApp(booking);
             const mapsUrl = (state.settings.googleMapsReviewUrl || '').trim();
             const rawTemplate = (state.settings.reviewMessageTemplate || DEFAULT_REVIEW_TEMPLATE).trim();
 
@@ -719,7 +753,7 @@
             const b = state.bookings.find(item => item.id === bookingId);
             if (!b) return;
 
-            const cleanPhone = formatWhatsAppPhone(b.whatsapp || '');
+            const cleanPhone = resolveBookingWhatsApp(b);
             if (!cleanPhone) {
                 showToast("Esta reserva no tiene un número de WhatsApp cargado.", "warning");
                 return;
@@ -743,7 +777,7 @@
         };
 
         // ==========================================
-        // 5. FIRESTORE DATA LAYER
+        // 5. FIRESTORE DATA LAYER & DOG SYNC
         // ==========================================
         function getSettingsRef() {
             return doc(db, 'artifacts', appId, 'public', 'data', 'config', 'settings');
@@ -751,11 +785,52 @@
         function getBookingsCol() {
             return collection(db, 'artifacts', appId, 'public', 'data', 'bookings');
         }
+        function getAdaptationsCol() {
+            return collection(db, 'artifacts', appId, 'public', 'data', 'adaptationBookings');
+        }
         function getHostedDogsCol() {
             return collection(db, 'artifacts', appId, 'public', 'data', 'hostedDogs');
         }
         function getBlockedDatesCol() {
             return collection(db, 'artifacts', appId, 'public', 'data', 'blockedDates');
+        }
+
+        async function syncBookingToHostedDog(booking) {
+            if (!booking || !booking.dogName) return;
+            const dogNameNorm = booking.dogName.trim().toLowerCase();
+            const ownerNameNorm = (booking.ownerName || '').trim().toLowerCase();
+            const existing = state.hostedDogs.find(d =>
+                (d.dogName || '').trim().toLowerCase() === dogNameNorm &&
+                (!ownerNameNorm || !(d.ownerName || '').trim() || (d.ownerName || '').trim().toLowerCase() === ownerNameNorm)
+            ) || state.hostedDogs.find(d => (d.dogName || '').trim().toLowerCase() === dogNameNorm);
+
+            const resolvedPhone = formatWhatsAppPhone(booking.whatsapp || '') || formatWhatsAppPhone(existing?.whatsapp || '');
+            const payload = {
+                dogName: booking.dogName.trim(),
+                ownerName: (booking.ownerName || '').trim() || existing?.ownerName || '',
+                whatsapp: resolvedPhone,
+                photoUrl: booking.dogPhotoUrl || existing?.photoUrl || DEFAULT_DOGS_PHOTOS[0]
+            };
+
+            if (existing) {
+                const needsUpdate =
+                    (!existing.ownerName && payload.ownerName) ||
+                    (!existing.whatsapp && payload.whatsapp) ||
+                    (booking.dogPhotoUrl && booking.dogPhotoUrl !== existing.photoUrl);
+                if (needsUpdate) {
+                    if (!isLocalFallback) {
+                        await updateDoc(doc(getHostedDogsCol(), existing.id), payload);
+                    } else {
+                        Object.assign(existing, payload);
+                    }
+                }
+            } else {
+                if (!isLocalFallback) {
+                    await addDoc(getHostedDogsCol(), payload);
+                } else {
+                    state.hostedDogs.push({ id: 'dog-' + Date.now(), ...payload });
+                }
+            }
         }
 
         async function seedInitialDataIfNeeded() {
@@ -785,7 +860,7 @@
             let loadedCount = 0;
             const checkAllLoaded = () => {
                 loadedCount++;
-                if (loadedCount >= 4 && !state.dataLoaded) {
+                if (loadedCount >= 5 && !state.dataLoaded) {
                     state.dataLoaded = true;
                     document.getElementById('loading-screen').classList.add('hidden');
                 }
@@ -804,6 +879,14 @@
                 snapshot.forEach(d => list.push({ id: d.id, ...d.data() }));
                 list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
                 state.bookings = list;
+                checkAllLoaded();
+            }, () => checkAllLoaded());
+
+            onSnapshot(getAdaptationsCol(), (snapshot) => {
+                const list = [];
+                snapshot.forEach(d => list.push({ id: d.id, ...d.data() }));
+                list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+                state.adaptationBookings = list;
                 checkAllLoaded();
             }, () => checkAllLoaded());
 
@@ -883,6 +966,11 @@
             render();
         };
 
+        window.setPublicSection = function(section) {
+            state.publicSection = section;
+            render();
+        };
+
         window.sharePublicLink = function() {
             let shareUrl = window.location.href;
             try {
@@ -895,7 +983,7 @@
         };
 
         // ==========================================
-        // 7. PUBLIC VIEW: CALENDAR & BOOKING
+        // 7. PUBLIC VIEW: CALENDAR, ADAPTATION & BOOKING
         // ==========================================
         window.changePublicMonth = function(delta) {
             let m = state.currentMonth + delta;
@@ -954,13 +1042,6 @@
 
             state.selectedCheckOut = dateStr;
             render();
-
-            if (window.innerWidth < 1024) {
-                setTimeout(() => {
-                    const dogsEl = document.getElementById('matching-dogs-section');
-                    if (dogsEl) dogsEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }, 150);
-            }
         };
 
         window.toggleLateCheckout = function(checked) {
@@ -1031,7 +1112,6 @@
                 (booking.whatsapp ? `• WhatsApp cliente: ${booking.whatsapp}\n` : '') +
                 `• Ingreso: ${formatFullDate(booking.checkIn)} ${booking.earlyCheckIn ? '(antes de las 10:00 hs)' : '(desde 12:00 hs)'}\n` +
                 `• Salida: ${formatFullDate(booking.checkOut)} ${booking.lateCheckout ? '(después de 13:00 hs)' : '(hasta 13:00 hs)'}\n` +
-                (booking.adaptationEnabled ? `• Día de adaptación: ${booking.adaptationDate ? formatFullDate(booking.adaptationDate) : 'A coordinar'} (${formatCurrency(state.settings.adaptationRate)})\n` : '') +
                 `• Noches: ${details.totalNights}\n` +
                 `• Noches especiales: ${specialNightsCount}\n` +
                 (booking.earlyCheckIn ? `• Ingreso antes de las 10:00 hs: +${formatCurrency(details.earlyCheckInFee)}\n` : '') +
@@ -1066,8 +1146,6 @@
             const accepted = document.getElementById('req-terms').checked;
             const photoInput = document.getElementById('req-dog-photo');
             const earlyCheckIn = Boolean(document.getElementById('req-early-checkin')?.checked ?? state.earlyCheckIn);
-            const adaptationEnabled = Boolean(document.getElementById('req-adaptation-enabled')?.checked);
-            const adaptationDate = document.getElementById('req-adaptation-date')?.value || '';
 
             const details = calculateStayDetails(
                 state.selectedCheckIn,
@@ -1092,11 +1170,6 @@
             }
             if (!whatsapp) {
                 showToast("Ingresá tu número de WhatsApp para poder confirmar la reserva y pedir reseña.", "warning");
-                const waInput = document.getElementById('req-whatsapp');
-                if (waInput) {
-                    waInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    waInput.focus();
-                }
                 return;
             }
             if (!accepted) {
@@ -1133,9 +1206,6 @@
                     lateCheckout: state.lateCheckout,
                     earlyCheckIn: details.earlyCheckIn,
                     earlyCheckInFee: details.earlyCheckInFee,
-                    adaptationEnabled,
-                    adaptationDate,
-                    adaptationPaid: false,
                     notes,
                     privateNotes: "",
                     status: "pendiente_confirmacion",
@@ -1173,6 +1243,75 @@
             }
         };
 
+        window.submitAdaptationRequest = async function(e) {
+            e.preventDefault();
+            if (state.submitting) return;
+
+            const ownerName = document.getElementById('adapt-owner-name').value.trim();
+            const dogName = document.getElementById('adapt-dog-name').value.trim();
+            const waCountry = document.getElementById('adapt-wa-country')?.value || '54';
+            const waLocal = document.getElementById('adapt-whatsapp').value.trim();
+            const whatsapp = waLocal ? buildWhatsAppNumber(waCountry, waLocal) : '';
+            const adaptationDate = document.getElementById('adapt-date').value;
+            const checkInRef = document.getElementById('adapt-checkin-ref').value || '';
+            const notes = document.getElementById('adapt-notes').value.trim();
+
+            const bounds = getAdaptationDateBounds(checkInRef || state.selectedCheckIn || null);
+            if (!adaptationDate || adaptationDate < bounds.minDate) {
+                showToast("La fecha de adaptación no puede ser anterior a hoy.", "error");
+                return;
+            }
+            if (bounds.maxDate && adaptationDate > bounds.maxDate) {
+                showToast("La fecha de adaptación debe ser anterior al día de ingreso de la estadía.", "error");
+                return;
+            }
+
+            state.submitting = true;
+            render();
+
+            try {
+                const record = {
+                    ownerName,
+                    dogName,
+                    whatsapp,
+                    adaptationDate,
+                    checkInRef,
+                    amount: Number(state.settings.adaptationRate) || 25000,
+                    status: 'pendiente',
+                    notes,
+                    createdAt: new Date().toISOString()
+                };
+
+                if (!isLocalFallback) {
+                    await addDoc(getAdaptationsCol(), record);
+                } else {
+                    state.adaptationBookings.unshift({ id: 'adapt-' + Date.now(), ...record });
+                }
+
+                const cleanOwnerPhone = (state.settings.ownerWhatsapp || '').replace(/\D/g, '');
+                const msg =
+                    `¡Hola ${state.settings.hotelName}! 🐾 Quiero agendar un *Día de Adaptación*:\n` +
+                    `• Perrito: *${dogName}*\n` +
+                    `• Tutor: ${ownerName}\n` +
+                    `• WhatsApp: ${whatsapp}\n` +
+                    `• Fecha: ${formatFullDate(adaptationDate)} (14:00 a 18:00 hs)\n` +
+                    (checkInRef ? `• Estadía prevista desde: ${formatFullDate(checkInRef)}\n` : '') +
+                    `• Monto: ${formatCurrency(record.amount)}`;
+
+                if (cleanOwnerPhone) {
+                    window.open(`https://wa.me/${cleanOwnerPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+                }
+
+                showToast("¡Día de adaptación registrado! Aboná por Mercado Pago para confirmarlo 🐾", "success");
+            } catch (err) {
+                console.error(err);
+                showToast("Error al registrar el día de adaptación.", "error");
+            } finally {
+                state.submitting = false;
+                render();
+            }
+        };
+
         function showBookingConfirmationModal(booking, details, notif) {
             const hasRate = details.rateUsed > 0;
             const specialExtraRate = details.specialNightExtraRate ?? details.rateUsed;
@@ -1201,12 +1340,6 @@
                         <span class="text-brown-600">Check-out:</span>
                         <span class="font-bold text-brown-900">${formatFullDate(booking.checkOut)} ${booking.lateCheckout ? '(Post 13:00 hs)' : '(Hasta 13:00 hs)'}</span>
                     </div>
-                    ${booking.adaptationEnabled ? `
-                        <div class="flex justify-between">
-                            <span class="text-brown-600">Día de adaptación:</span>
-                            <span class="font-bold text-terracotta-600">${booking.adaptationDate ? formatFullDate(booking.adaptationDate) : 'A coordinar'} (${formatCurrency(state.settings.adaptationRate)})</span>
-                        </div>
-                    ` : ''}
                     <div class="flex justify-between">
                         <span class="text-brown-600">Estadía total:</span>
                         <span class="font-bold text-brown-900">${details.totalNights} ${details.totalNights === 1 ? 'noche' : 'noches'}</span>
@@ -1264,6 +1397,14 @@
                         <i data-lucide="wallet" class="w-4 h-4"></i>
                         Ir a pagar con Mercado Pago (copia el alias)
                     </button>
+                </div>
+
+                <div class="mt-4 bg-cream-100 border border-cream-300 rounded-2xl p-3.5 flex items-center justify-between gap-3">
+                    <div class="text-xs text-brown-800">
+                        <strong class="block">¿Tu perrito necesita adaptación?</strong>
+                        <span>Podés agendarla por separado desde la pestaña de Adaptación.</span>
+                    </div>
+                    <button type="button" onclick="closeModal(); setPublicSection('adaptation');" class="px-3 py-2 rounded-xl bg-brown-800 text-white text-xs font-bold shrink-0">Ir</button>
                 </div>
 
                 <div class="mt-5 space-y-2.5">
@@ -1348,7 +1489,7 @@
                 `;
             }
 
-            const earlyFeeDisplay = formatCurrency(state.settings.earlyCheckInFee ?? 25000);
+            const earlyFeeDisplay = formatCurrency(getEffectiveEarlyFee());
 
             return `
                 <div class="bg-white rounded-3xl p-4 sm:p-6 shadow-sm border border-cream-300">
@@ -1422,7 +1563,7 @@
                 : [];
 
             return `
-                <div id="matching-dogs-section" class="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-cream-300 lg:sticky lg:top-6">
+                <div id="matching-dogs-section" class="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-cream-300 lg:sticky lg:top-20">
                     <h2 class="font-display font-extrabold text-lg sm:text-xl text-brown-900 mb-3">
                         🐶 Perritos que compartirán estadía
                     </h2>
@@ -1467,7 +1608,7 @@
         }
 
         function renderServiceConditions() {
-            const earlyFeeDisplay = formatCurrency(state.settings.earlyCheckInFee ?? 25000);
+            const earlyFeeDisplay = formatCurrency(getEffectiveEarlyFee());
             return `
                 <div class="bg-white rounded-3xl p-5 sm:p-7 shadow-sm border border-cream-300 space-y-6 animate-fade-in">
                     <div class="border-b border-cream-200 pb-4">
@@ -1501,7 +1642,7 @@
                         <div class="mt-2.5 space-y-2.5 text-sm text-brown-800 leading-relaxed">
                             <p>El cuidado es compartido con otros perritos; no se reciben perros reactivos ni con dificultades para sociabilizar.</p>
                             <p class="font-semibold text-brown-900">Antes de confirmar cualquier reserva, se necesita una foto del carnet de vacunación.</p>
-                            <p>Día de adaptación: 4 horas (de 14:00 a 18:00) con un costo de <strong>${formatCurrency(state.settings.adaptationRate)}</strong>.</p>
+                            <p>Día de adaptación (opcional, aparte): 4 horas (de 14:00 a 18:00) con un costo de <strong>${formatCurrency(state.settings.adaptationRate)}</strong>.</p>
                         </div>
                     </div>
 
@@ -1511,6 +1652,105 @@
                             <li>Se solicita una seña del <strong>${state.settings.depositPercentage}%</strong> para confirmar la fecha.</li>
                             <li>El ${100 - Number(state.settings.depositPercentage)}% restante se abona al momento del ingreso.</li>
                         </ul>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderAdaptationSection() {
+            const bounds = getAdaptationDateBounds(state.selectedCheckIn || null);
+            const safeAlias = (state.settings.bankAlias || '').replace(/'/g, "\\'");
+            const amountDisplay = formatCurrency(state.settings.adaptationRate);
+
+            return `
+                <div class="space-y-6 animate-fade-in max-w-2xl mx-auto">
+                    <div class="bg-white rounded-3xl p-5 sm:p-7 shadow-sm border border-cream-300 space-y-5">
+                        <div class="flex items-start justify-between gap-3">
+                            <div>
+                                <span class="inline-block px-3 py-1 rounded-full bg-terracotta-500/15 text-terracotta-600 text-xs font-bold mb-2">
+                                    Reserva independiente
+                                </span>
+                                <h2 class="font-display font-extrabold text-2xl text-brown-900">🐾 Agendar Día de Adaptación</h2>
+                                <p class="text-xs sm:text-sm text-brown-600 mt-1">
+                                    No todos los perritos lo necesitan. Si querés agendarlo por separado (14:00 a 18:00 hs), completá los datos y aboná con anticipación.
+                                </p>
+                            </div>
+                            <div class="bg-brown-800 text-white px-4 py-2.5 rounded-2xl text-right shrink-0">
+                                <span class="text-[10px] uppercase tracking-wider text-cream-300 block">A abonar</span>
+                                <span class="font-display font-extrabold text-lg text-terracotta-400">${amountDisplay}</span>
+                            </div>
+                        </div>
+
+                        <form onsubmit="submitAdaptationRequest(event)" class="space-y-4">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold text-brown-800 mb-1">Nombre del perrito *</label>
+                                    <input type="text" id="adapt-dog-name" required placeholder="Ej. Rocco" class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 text-sm">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-brown-800 mb-1">Nombre del tutor *</label>
+                                    <input type="text" id="adapt-owner-name" required placeholder="Ej. Laura Pérez" class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 text-sm">
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold text-brown-800 mb-1">WhatsApp de contacto *</label>
+                                    <div class="flex gap-1.5">
+                                        <select id="adapt-wa-country" class="px-2 py-3 rounded-xl bg-cream-50 border border-cream-300 text-xs font-bold shrink-0">
+                                            ${renderCountryCodeOptions('54')}
+                                        </select>
+                                        <input type="tel" id="adapt-whatsapp" required placeholder="Ej. 1165933331" class="w-full px-3 py-3 rounded-xl bg-cream-50 border border-cream-300 text-sm">
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-brown-800 mb-1">Fecha de adaptación *</label>
+                                    <input type="date" id="adapt-date" required min="${bounds.minDate}" ${bounds.maxDate ? `max="${bounds.maxDate}"` : ''} class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 text-sm">
+                                    <span class="text-[11px] text-brown-600 block mt-1">
+                                        ${bounds.maxDate
+                                            ? `Debe ser desde hoy y anterior al ingreso (${formatFullDate(state.selectedCheckIn)}).`
+                                            : 'Debe ser desde hoy en adelante (y siempre antes del ingreso de la estadía).'}
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div>
+                                <label class="block text-xs font-bold text-brown-800 mb-1">Fecha de ingreso de la estadía (opcional, para validar)</label>
+                                <input type="date" id="adapt-checkin-ref" value="${state.selectedCheckIn || ''}" min="${bounds.minDate}" onchange="
+                                    const dInput = document.getElementById('adapt-date');
+                                    if (this.value) {
+                                        const prev = new Date(this.value + 'T00:00:00');
+                                        prev.setDate(prev.getDate() - 1);
+                                        const pad = n => String(n).padStart(2, '0');
+                                        const maxStr = prev.getFullYear() + '-' + pad(prev.getMonth()+1) + '-' + pad(prev.getDate());
+                                        const todayStr = '${bounds.minDate}';
+                                        dInput.max = maxStr >= todayStr ? maxStr : todayStr;
+                                    } else {
+                                        dInput.removeAttribute('max');
+                                    }
+                                " class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 text-sm">
+                            </div>
+
+                            <div>
+                                <label class="block text-xs font-bold text-brown-800 mb-1">Observaciones</label>
+                                <textarea id="adapt-notes" rows="2" placeholder="Carácter, sociabilidad, horarios..." class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 text-sm"></textarea>
+                            </div>
+
+                            <div class="bg-brown-800 text-white rounded-2xl p-4 space-y-2.5">
+                                <div class="flex items-center justify-between text-xs">
+                                    <span class="text-cream-300">Alias para abonar (${amountDisplay}):</span>
+                                    <span class="font-mono font-bold text-terracotta-400">${state.settings.bankAlias}</span>
+                                </div>
+                                <button type="button" onclick="payWithMercadoPago('${safeAlias}')" class="w-full bg-[#009EE3] hover:bg-[#0086C3] text-white font-bold text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition">
+                                    <i data-lucide="wallet" class="w-4 h-4"></i>
+                                    Abonar adaptación por Mercado Pago (copia el alias)
+                                </button>
+                            </div>
+
+                            <button type="submit" ${state.submitting ? 'disabled' : ''} class="w-full bg-terracotta-500 hover:bg-terracotta-600 text-white font-display font-extrabold text-base py-4 rounded-2xl shadow-lg transition">
+                                ${state.submitting ? 'Registrando...' : `AGENDAR ADAPTACIÓN (${amountDisplay}) 🐾`}
+                            </button>
+                        </form>
                     </div>
                 </div>
             `;
@@ -1538,8 +1778,7 @@
             );
             const hasRate = details.rateUsed > 0;
             const inputVal = state.clientCustomRate !== '' ? state.clientCustomRate : (Number(state.settings.nightlyRate) > 0 ? state.settings.nightlyRate : '');
-            const earlyFeeDisplay = formatCurrency(state.settings.earlyCheckInFee ?? 25000);
-            const safeAlias = (state.settings.bankAlias || '').replace(/'/g, "\\'");
+            const earlyFeeDisplay = formatCurrency(getEffectiveEarlyFee());
 
             return `
                 <div class="bg-brown-800 text-white rounded-3xl p-5 sm:p-6 shadow-lg animate-fade-in">
@@ -1656,31 +1895,10 @@
                         <textarea id="req-notes" rows="3" placeholder="Contanos sobre su carácter, sociabilidad con otros perros, horarios de comida o medicación..." class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-sm"></textarea>
                     </div>
 
-                    <div class="bg-cream-100 p-4 rounded-2xl border border-cream-300 space-y-2.5">
-                        <label class="flex items-start gap-2.5 cursor-pointer">
-                            <input type="checkbox" id="req-adaptation-enabled" onchange="document.getElementById('req-adaptation-fields').classList.toggle('hidden', !this.checked)" class="mt-0.5 w-4 h-4 rounded accent-brown-700 cursor-pointer">
-                            <div class="text-xs sm:text-sm text-brown-800">
-                                <span class="font-bold">🐾 Agendar día de adaptación antes de la estadía (${formatCurrency(state.settings.adaptationRate)})</span>
-                                <p class="text-xs text-brown-600">De 14:00 a 18:00 hs. Podés dejarlo agendado y abonarlo con anticipación junto con la seña.</p>
-                            </div>
-                        </label>
-                        <div id="req-adaptation-fields" class="hidden pt-1 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div>
-                                <label class="block text-xs font-bold text-brown-700 mb-1">Fecha de adaptación</label>
-                                <input type="date" id="req-adaptation-date" class="w-full px-3.5 py-2.5 rounded-xl bg-white border border-cream-300 text-sm">
-                            </div>
-                            <div class="flex items-end">
-                                <button type="button" onclick="payWithMercadoPago('${safeAlias}')" class="w-full bg-[#009EE3] hover:bg-[#0086C3] text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition">
-                                    Abonar adaptación por Mercado Pago
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
                     <div class="bg-cream-100 p-3.5 rounded-2xl border border-cream-300 flex items-start gap-3">
                         <input type="checkbox" id="req-terms" required class="mt-1 w-4 h-4 rounded accent-brown-700 cursor-pointer">
                         <label for="req-terms" class="text-xs sm:text-sm text-brown-800 cursor-pointer">
-                            Leí y acepto las <strong>condiciones del servicio</strong> (horarios de check-in/out, convivencia, carnet de vacunación obligatorio, día de adaptación y seña del ${state.settings.depositPercentage}%).
+                            Leí y acepto las <strong>condiciones del servicio</strong> (horarios de check-in/out, convivencia, carnet de vacunación obligatorio y seña del ${state.settings.depositPercentage}%).
                         </label>
                     </div>
 
@@ -1692,6 +1910,7 @@
         }
 
         function renderPublicView() {
+            const isStay = state.publicSection === 'stay';
             return `
                 <header class="bg-white/90 backdrop-blur-md border-b border-cream-300 sticky top-0 z-30">
                     <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
@@ -1709,6 +1928,16 @@
                             <span>Compartir enlace</span>
                         </button>
                     </div>
+                    <div class="bg-cream-50 border-t border-cream-200">
+                        <div class="max-w-6xl mx-auto px-4 sm:px-6 flex items-center gap-2 py-2">
+                            <button type="button" onclick="setPublicSection('stay')" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition ${isStay ? 'bg-brown-800 text-white' : 'bg-white text-brown-700 border border-cream-300 hover:bg-cream-100'}">
+                                📅 Reservar estadía
+                            </button>
+                            <button type="button" onclick="setPublicSection('adaptation')" class="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition ${!isStay ? 'bg-terracotta-500 text-white' : 'bg-white text-brown-700 border border-cream-300 hover:bg-cream-100'}">
+                                🐾 Día de adaptación (aparte)
+                            </button>
+                        </div>
+                    </div>
                 </header>
 
                 <section class="bg-gradient-to-b from-cream-200/70 to-cream-100 border-b border-cream-300/60">
@@ -1719,29 +1948,35 @@
                                 Estadías personalizadas y seguras
                             </span>
                             <h2 class="font-display font-extrabold text-2xl sm:text-3xl text-brown-900 leading-tight">
-                                Consultá fechas disponibles y conocé con quiénes jugará tu perrito
+                                ${isStay
+                                    ? 'Consultá fechas disponibles y conocé con quiénes jugará tu perrito'
+                                    : 'Agendá un día de adaptación por separado antes de la estadía'}
                             </h2>
                             <p class="text-sm text-brown-600 mt-2">
-                                Elegí los días de ingreso y salida en el calendario para verificar cupos y ver los amiguitos confirmados en esas fechas.
+                                ${isStay
+                                    ? 'Elegí los días de ingreso y salida en el calendario para verificar cupos y ver los amiguitos confirmados en esas fechas.'
+                                    : 'Completá los datos de tu perrito, elegí una fecha anterior al ingreso y aboná el costo de adaptación.'}
                             </p>
                         </div>
                     </div>
                 </section>
 
                 <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
-                    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                        <div class="lg:col-span-7 space-y-6">
-                            ${renderPublicCalendar()}
-                            <div class="block lg:hidden">
+                    ${isStay ? `
+                        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                            <div class="lg:col-span-7 space-y-6">
+                                ${renderPublicCalendar()}
+                                <div class="block lg:hidden">
+                                    ${renderMatchingDogsPanel()}
+                                </div>
+                                ${renderSelectionSummaryAndForm()}
+                            </div>
+
+                            <div class="hidden lg:block lg:col-span-5">
                                 ${renderMatchingDogsPanel()}
                             </div>
-                            ${renderSelectionSummaryAndForm()}
                         </div>
-
-                        <div class="hidden lg:block lg:col-span-5">
-                            ${renderMatchingDogsPanel()}
-                        </div>
-                    </div>
+                    ` : renderAdaptationSection()}
                 </main>
 
                 <footer class="bg-white border-t border-cream-300 mt-12">
@@ -1884,8 +2119,12 @@
                     render();
                 }
 
+                if (newStatus === 'confirmada' || newStatus === 'en_estadia') {
+                    await syncBookingToHostedDog({ ...booking, status: newStatus });
+                }
+
                 if (newStatus === 'finalizada') {
-                    const cleanPhone = formatWhatsAppPhone(booking.whatsapp || '');
+                    const cleanPhone = resolveBookingWhatsApp(booking);
                     const mapsUrl = (state.settings.googleMapsReviewUrl || '').trim();
                     if (!cleanPhone) {
                         showToast("Estadía finalizada. La reserva no tiene WhatsApp cargado para enviar reseña.", "warning");
@@ -1933,8 +2172,8 @@
         window.openEditBookingModal = function(bookingId) {
             const b = state.bookings.find(item => item.id === bookingId);
             if (!b) return;
-            const earlyFeeDisplay = formatCurrency(b.earlyCheckInFee ?? state.settings.earlyCheckInFee ?? 25000);
-            const parsedWa = parseWhatsAppNumber(b.whatsapp || '');
+            const earlyFeeDisplay = formatCurrency(getEffectiveEarlyFee(b));
+            const parsedWa = parseWhatsAppNumber(resolveBookingWhatsApp(b));
 
             openModal(`
                 <div class="flex items-center justify-between mb-4">
@@ -1972,13 +2211,6 @@
                             <label class="block text-xs font-bold text-brown-700 mb-1">Check-out</label>
                             <input type="date" id="edit-b-out" value="${b.checkOut}" required class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                         </div>
-                    </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-cream-100 p-3 rounded-xl border border-cream-300">
-                        <label class="flex items-center gap-2 text-xs font-semibold text-brown-800 cursor-pointer">
-                            <input type="checkbox" id="edit-b-adaptation" ${b.adaptationEnabled ? 'checked' : ''} class="w-4 h-4 accent-brown-700">
-                            <span>Día de adaptación</span>
-                        </label>
-                        <input type="date" id="edit-b-adaptation-date" value="${b.adaptationDate || ''}" class="px-3 py-1.5 rounded-lg bg-white border border-cream-300 text-xs">
                     </div>
                     <div class="space-y-2">
                         <div class="flex items-center gap-2 bg-cream-100 p-3 rounded-xl border border-cream-300">
@@ -2018,8 +2250,6 @@
             const whatsapp = waLocalNumber ? buildWhatsAppNumber(waCountryCode, waLocalNumber) : '';
             const checkIn = document.getElementById('edit-b-in').value;
             const checkOut = document.getElementById('edit-b-out').value;
-            const adaptationEnabled = document.getElementById('edit-b-adaptation').checked;
-            const adaptationDate = document.getElementById('edit-b-adaptation-date').value || '';
             const earlyCheckIn = document.getElementById('edit-b-early').checked;
             const lateCheckout = document.getElementById('edit-b-late').checked;
             const privateNotes = document.getElementById('edit-b-private').value.trim();
@@ -2052,7 +2282,7 @@
                 lateCheckout,
                 b.nightlyRateApplied || null,
                 earlyCheckIn,
-                earlyCheckIn ? (b.earlyCheckInFee ?? state.settings.earlyCheckInFee ?? 25000) : 0
+                earlyCheckIn ? getEffectiveEarlyFee(b) : 0
             );
             const updates = {
                 dogName,
@@ -2060,8 +2290,6 @@
                 whatsapp,
                 checkIn,
                 checkOut,
-                adaptationEnabled,
-                adaptationDate,
                 earlyCheckIn,
                 earlyCheckInFee: details.earlyCheckInFee,
                 lateCheckout,
@@ -2079,6 +2307,9 @@
                 } else {
                     Object.assign(b, updates);
                     render();
+                }
+                if (b.status === 'confirmada' || b.status === 'en_estadia') {
+                    await syncBookingToHostedDog({ ...b, ...updates });
                 }
                 closeModal();
                 showToast("Reserva actualizada correctamente", "success");
@@ -2105,10 +2336,31 @@
             }
         };
 
+        window.updateAdaptationStatus = async function(adaptId, newStatus) {
+            const item = state.adaptationBookings.find(a => a.id === adaptId);
+            if (!item) return;
+            try {
+                if (!isLocalFallback) {
+                    await updateDoc(doc(getAdaptationsCol(), adaptId), { status: newStatus });
+                } else {
+                    item.status = newStatus;
+                    render();
+                }
+                showToast("Estado de adaptación actualizado", "success");
+            } catch (err) {
+                showToast("Error al actualizar adaptación", "error");
+            }
+        };
+
         // Pestaña: Datos de los perritos (solo foto, nombre, dueño y número)
         window.openDogFormModal = function(dogId = null) {
             const dog = dogId ? state.hostedDogs.find(d => d.id === dogId) : null;
-            const parsedWa = parseWhatsAppNumber(dog?.whatsapp || '');
+            const matchingBooking = dog
+                ? state.bookings.find(b => (b.dogName || '').trim().toLowerCase() === (dog.dogName || '').trim().toLowerCase())
+                : null;
+            const effectiveOwner = (dog?.ownerName || '').trim() || (matchingBooking?.ownerName || '').trim();
+            const effectivePhone = (dog?.whatsapp || '').trim() || (matchingBooking?.whatsapp || '').trim();
+            const parsedWa = parseWhatsAppNumber(effectivePhone);
 
             openModal(`
                 <div class="flex items-center justify-between mb-4">
@@ -2126,7 +2378,7 @@
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-brown-700 mb-1">Nombre del dueño / tutor *</label>
-                        <input type="text" id="dog-form-owner" value="${dog ? (dog.ownerName || '') : ''}" required placeholder="Ej. María" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                        <input type="text" id="dog-form-owner" value="${effectiveOwner}" required placeholder="Ej. María" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-brown-700 mb-1">Número de WhatsApp *</label>
@@ -2411,7 +2663,7 @@
                 : state.bookings.filter(b => b.status === state.bookingFilter);
 
             return `
-                <div class="space-y-5 animate-fade-in">
+                <div class="space-y-6 animate-fade-in">
                     <div class="flex items-center gap-2 overflow-x-auto pb-2">
                         ${filters.map(f => `
                             <button onclick="setBookingFilter('${f.id}')" class="px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${state.bookingFilter === f.id ? 'bg-brown-800 text-white' : 'bg-white border border-cream-300 text-brown-700 hover:bg-cream-200'}">
@@ -2427,12 +2679,12 @@
                     ` : `
                         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                             ${filtered.map(b => {
-                                const cleanWa = formatWhatsAppPhone(b.whatsapp || '');
+                                const cleanWa = resolveBookingWhatsApp(b);
                                 const nightsVal = b.nightsCount ?? 0;
                                 const specialNightsVal = b.specialNightsCount ?? 0;
                                 const totalVal = b.totalAmount ?? 0;
                                 const depositVal = b.depositAmount ?? 0;
-                                const earlyFeeVal = b.earlyCheckInFee ?? state.settings.earlyCheckInFee ?? 25000;
+                                const earlyFeeVal = getEffectiveEarlyFee(b);
                                 return `
                                     <div class="bg-white rounded-3xl p-5 border border-cream-300 shadow-xs flex flex-col justify-between space-y-4">
                                         <div>
@@ -2452,7 +2704,6 @@
                                                     <span class="text-brown-600">Fechas:</span>
                                                     <span class="font-bold text-brown-900">${formatFullDate(b.checkIn)} → ${formatFullDate(b.checkOut)} (${nightsVal} ${nightsVal === 1 ? 'noche' : 'noches'})</span>
                                                 </div>
-                                                ${b.adaptationEnabled ? `<div class="text-brown-800 font-semibold">• 🐾 Adaptación agendada: ${b.adaptationDate ? formatFullDate(b.adaptationDate) : 'A coordinar'} (${formatCurrency(state.settings.adaptationRate)})</div>` : ''}
                                                 ${b.earlyCheckIn ? `<div class="text-terracotta-600 font-semibold">• Ingreso antes de las 10:00 hs (+${formatCurrency(earlyFeeVal)})</div>` : ''}
                                                 ${specialNightsVal > 0 ? `<div class="text-terracotta-600 font-semibold">• Incluye ${specialNightsVal} ${specialNightsVal === 1 ? 'noche especial' : 'noches especiales'} (2x)</div>` : ''}
                                                 ${b.lateCheckout ? `<div class="text-terracotta-600 font-semibold">• Retiro después de las 13:00 hs (+1 noche incluida)</div>` : ''}
@@ -2519,6 +2770,61 @@
                             }).join('')}
                         </div>
                     `}
+
+                    <div class="bg-white rounded-3xl p-5 sm:p-6 border border-cream-300 shadow-xs space-y-4">
+                        <h3 class="font-display font-extrabold text-lg text-brown-900">🐾 Días de adaptación agendados (${state.adaptationBookings.length})</h3>
+                        ${state.adaptationBookings.length === 0 ? `
+                            <p class="text-xs text-brown-600">No hay días de adaptación agendados por separado todavía.</p>
+                        ` : `
+                            <div class="space-y-2.5">
+                                ${state.adaptationBookings.map(a => {
+                                    const wa = formatWhatsAppPhone(a.whatsapp || '');
+                                    return `
+                                        <div class="bg-cream-50 p-3.5 rounded-2xl border border-cream-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                                            <div>
+                                                <strong class="text-brown-900 text-sm">🐶 ${a.dogName}</strong>
+                                                <span class="text-brown-600">• Tutor: ${a.ownerName}</span>
+                                                <div class="text-brown-700 mt-0.5">
+                                                    Fecha: <strong>${formatFullDate(a.adaptationDate)}</strong> (14:00 a 18:00 hs) • Monto: <strong>${formatCurrency(a.amount)}</strong>
+                                                </div>
+                                            </div>
+                                            <div class="flex items-center gap-2">
+                                                ${wa ? `<a href="https://wa.me/${wa}" target="_blank" rel="noopener,noreferrer" class="px-3 py-1.5 rounded-xl bg-sage-100 text-sage-700 font-bold">WhatsApp</a>` : ''}
+                                                <select onchange="updateAdaptationStatus('${a.id}', this.value)" class="px-2.5 py-1.5 rounded-xl bg-white border border-cream-300 font-bold">
+                                                    <option value="pendiente" ${a.status === 'pendiente' ? 'selected' : ''}>Pendiente</option>
+                                                    <option value="pagado" ${a.status === 'pagado' ? 'selected' : ''}>✅ Pagado</option>
+                                                    <option value="realizado" ${a.status === 'realizado' ? 'selected' : ''}>Realizado</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                    `;
+                                }).join('')}
+                            </div>
+                        `}
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderIncomeTotalsGrid(totalStays, totalDeposits, totalPending, countDepositPaid, countFullyPaid) {
+            return `
+                <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                    <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
+                        <span class="text-xs text-brown-600 font-semibold">Total estadías</span>
+                        <p class="font-display font-extrabold text-2xl text-brown-900 mt-1">${formatCurrency(totalStays)}</p>
+                    </div>
+                    <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
+                        <span class="text-xs text-brown-600 font-semibold">Total señas</span>
+                        <p class="font-display font-extrabold text-2xl text-sage-600 mt-1">${formatCurrency(totalDeposits)}</p>
+                    </div>
+                    <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
+                        <span class="text-xs text-brown-600 font-semibold">Total pagos pendientes</span>
+                        <p class="font-display font-extrabold text-2xl text-terracotta-600 mt-1">${formatCurrency(totalPending)}</p>
+                    </div>
+                    <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
+                        <span class="text-xs text-brown-600 font-semibold">Señas / Pagados total</span>
+                        <p class="font-display font-extrabold text-2xl text-brown-800 mt-1">${countDepositPaid} / ${countFullyPaid}</p>
+                    </div>
                 </div>
             `;
         }
@@ -2531,7 +2837,7 @@
                 : validBookings.filter(b => selectedIds.includes(b.id));
 
             let totalStays = 0;
-            let totalCollected = 0;
+            let totalDeposits = 0;
             let totalPending = 0;
             let countDepositPaid = 0;
             let countFullyPaid = 0;
@@ -2541,39 +2847,25 @@
                 const deposit = Number(b.depositAmount) || Math.round(total * ((Number(state.settings.depositPercentage) || 50) / 100));
                 totalStays += total;
 
-                if (b.balancePaid) {
-                    totalCollected += total;
-                    countFullyPaid++;
-                    if (b.depositPaid) countDepositPaid++;
-                } else if (b.depositPaid) {
-                    totalCollected += deposit;
-                    totalPending += Math.max(0, total - deposit);
+                if (b.depositPaid) {
+                    totalDeposits += deposit;
                     countDepositPaid++;
+                }
+
+                if (b.balancePaid) {
+                    countFullyPaid++;
+                } else if (b.depositPaid) {
+                    totalPending += Math.max(0, total - deposit);
                 } else {
                     totalPending += total;
                 }
             });
 
+            const totalsHtml = renderIncomeTotalsGrid(totalStays, totalDeposits, totalPending, countDepositPaid, countFullyPaid);
+
             return `
                 <div class="space-y-6 animate-fade-in">
-                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
-                            <span class="text-xs text-brown-600 font-semibold">Total estadías</span>
-                            <p class="font-display font-extrabold text-2xl text-brown-900 mt-1">${formatCurrency(totalStays)}</p>
-                        </div>
-                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
-                            <span class="text-xs text-brown-600 font-semibold">Total cobrado</span>
-                            <p class="font-display font-extrabold text-2xl text-sage-600 mt-1">${formatCurrency(totalCollected)}</p>
-                        </div>
-                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
-                            <span class="text-xs text-brown-600 font-semibold">Saldo pendiente</span>
-                            <p class="font-display font-extrabold text-2xl text-terracotta-600 mt-1">${formatCurrency(totalPending)}</p>
-                        </div>
-                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
-                            <span class="text-xs text-brown-600 font-semibold">Señas / Pagados total</span>
-                            <p class="font-display font-extrabold text-2xl text-brown-800 mt-1">${countDepositPaid} / ${countFullyPaid}</p>
-                        </div>
-                    </div>
+                    ${totalsHtml}
 
                     <div class="bg-white rounded-3xl p-5 border border-cream-300 shadow-xs space-y-3">
                         <div class="flex items-center justify-between flex-wrap gap-2">
@@ -2599,7 +2891,7 @@
                             <thead>
                                 <tr class="border-b border-cream-300 text-brown-600">
                                     <th class="py-2.5 pr-3">Perrito / Tutor</th>
-                                    <th class="py-2.5 pr-3">Fechas / Adaptación</th>
+                                    <th class="py-2.5 pr-3">Fechas</th>
                                     <th class="py-2.5 pr-3">Total</th>
                                     <th class="py-2.5 pr-3">Seña</th>
                                     <th class="py-2.5 pr-3">Saldo</th>
@@ -2614,10 +2906,7 @@
                                     return `
                                         <tr>
                                             <td class="py-3 pr-3 font-bold text-brown-900">🐶 ${b.dogName || '-'} <span class="block text-xs font-normal text-brown-600">${b.ownerName || '-'}</span></td>
-                                            <td class="py-3 pr-3 text-brown-700">
-                                                ${formatFullDate(b.checkIn)} → ${formatFullDate(b.checkOut)}
-                                                ${b.adaptationEnabled ? `<span class="block text-[11px] text-terracotta-600 font-semibold">🐾 Adaptación: ${b.adaptationDate ? formatFullDate(b.adaptationDate) : 'Sí'}</span>` : ''}
-                                            </td>
+                                            <td class="py-3 pr-3 text-brown-700">${formatFullDate(b.checkIn)} → ${formatFullDate(b.checkOut)}</td>
                                             <td class="py-3 pr-3 font-bold">${formatCurrency(total)}</td>
                                             <td class="py-3 pr-3 ${b.depositPaid ? 'text-sage-600 font-bold' : 'text-amberstatus-600'}">${b.depositPaid ? '✅ ' : '⏳ '}${formatCurrency(deposit)}</td>
                                             <td class="py-3 pr-3 font-bold ${saldo === 0 ? 'text-sage-600' : 'text-terracotta-600'}">${formatCurrency(saldo)}</td>
@@ -2634,6 +2923,8 @@
                             </tbody>
                         </table>
                     </div>
+
+                    ${totalsHtml}
                 </div>
             `;
         }
@@ -2644,7 +2935,7 @@
                     <div class="bg-white rounded-3xl p-5 sm:p-6 border border-cream-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
                             <h3 class="font-display font-extrabold text-xl text-brown-900">🐶 Datos de los perritos</h3>
-                            <p class="text-xs text-brown-600 mt-0.5">Ficha rápida de clientes: foto, nombre del perrito, dueño y número de WhatsApp (independiente de Reservas).</p>
+                            <p class="text-xs text-brown-600 mt-0.5">Ficha rápida de clientes: foto, nombre del perrito, dueño y número de WhatsApp (se sincroniza al confirmar reservas).</p>
                         </div>
                         <button onclick="openDogFormModal()" class="bg-terracotta-500 hover:bg-terracotta-600 text-white font-bold text-sm px-4 py-3 rounded-2xl shadow-sm flex items-center justify-center gap-2 shrink-0 transition">
                             <i data-lucide="plus" class="w-4 h-4"></i>
@@ -2659,13 +2950,15 @@
                     ` : `
                         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                             ${state.hostedDogs.map(dog => {
-                                const cleanWa = formatWhatsAppPhone(dog.whatsapp || '');
+                                const bookingMatch = state.bookings.find(b => (b.dogName || '').trim().toLowerCase() === (dog.dogName || '').trim().toLowerCase());
+                                const ownerDisplay = (dog.ownerName || '').trim() || (bookingMatch?.ownerName || '').trim() || '-';
+                                const cleanWa = formatWhatsAppPhone(dog.whatsapp || '') || formatWhatsAppPhone(bookingMatch?.whatsapp || '');
                                 return `
                                     <div class="bg-white rounded-3xl p-4 border border-cream-300 shadow-xs flex items-center gap-4">
                                         <img src="${dog.photoUrl || DEFAULT_DOGS_PHOTOS[0]}" alt="${dog.dogName}" class="w-20 h-20 rounded-2xl object-cover bg-cream-200 shrink-0">
                                         <div class="flex-1 min-w-0">
                                             <h4 class="font-display font-extrabold text-base text-brown-900 truncate">${dog.dogName || 'Sin nombre'}</h4>
-                                            <p class="text-xs text-brown-700 mt-0.5 truncate">Dueño: <strong>${dog.ownerName || '-'}</strong></p>
+                                            <p class="text-xs text-brown-700 mt-0.5 truncate">Dueño: <strong>${ownerDisplay}</strong></p>
                                             <p class="text-xs text-brown-600 mt-0.5 truncate">WA: ${cleanWa ? `+${cleanWa}` : '-'}</p>
                                             <div class="mt-2.5 flex items-center gap-3">
                                                 ${cleanWa ? `<a href="https://wa.me/${cleanWa}" target="_blank" rel="noopener,noreferrer" class="text-xs font-bold text-sage-600 hover:underline">WhatsApp</a>` : ''}
@@ -2791,7 +3084,7 @@
                             </div>
                             <div>
                                 <label class="block text-xs font-bold text-brown-700 mb-1">Recargo ingreso antes de las 10:00 hs ($)</label>
-                                <input type="number" id="set-early-checkin-fee" min="0" step="500" value="${s.earlyCheckInFee ?? 25000}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 font-bold">
+                                <input type="number" id="set-early-checkin-fee" min="0" step="500" value="${getEffectiveEarlyFee()}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 font-bold">
                             </div>
                             <div>
                                 <label class="block text-xs font-bold text-brown-700 mb-1">Porcentaje de seña (%)</label>
