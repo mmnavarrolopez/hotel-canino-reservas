@@ -65,7 +65,6 @@
             color: #362110;
             -webkit-tap-highlight-color: transparent;
         }
-        /* Custom scrollbar */
         ::-webkit-scrollbar {
             width: 6px;
             height: 6px;
@@ -102,9 +101,7 @@
 
     <!-- Custom Modal Container -->
     <div id="modal-backdrop" class="fixed inset-0 bg-brown-900/60 backdrop-blur-sm z-40 hidden items-center justify-center p-4 overflow-y-auto">
-        <div id="modal-content" class="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 sm:p-8 relative animate-fade-in border border-cream-300 my-auto">
-            <!-- Dynamic modal content injected here -->
-        </div>
+        <div id="modal-content" class="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 sm:p-8 relative animate-fade-in border border-cream-300 my-auto"></div>
     </div>
 
     <!-- Loading Overlay -->
@@ -195,15 +192,25 @@
             let local = String(rawNumber || '').replace(/\D/g, '');
             if (!local) return '';
 
-            if (local.startsWith(code) && local.length > 10) {
+            if (local.startsWith('00')) local = local.slice(2);
+
+            if (local.startsWith(code) && local.length >= code.length + 8) {
                 return local;
             }
+
             if (local.startsWith('0')) local = local.slice(1);
 
             if (code === '54') {
-                const arLocal = local.startsWith('9') ? local : `9${local}`;
-                return `54${arLocal}`;
+                if (local.startsWith('9') && local.length >= 11) {
+                    return `54${local}`;
+                }
+                local = local.replace(/^(\d{2,4})15(\d{6,8})$/, '$1$2');
+                if (local.length === 10) {
+                    return `549${local}`;
+                }
+                return `54${local}`;
             }
+
             return `${code}${local}`;
         }
 
@@ -211,15 +218,14 @@
             const digits = String(fullNumber || '').replace(/\D/g, '');
             if (!digits) return { countryCode: '54', localNumber: '' };
 
-            if (digits.startsWith('549')) {
-                return { countryCode: '54', localNumber: digits.slice(3) };
-            }
-            if (digits.startsWith('54') && digits.length >= 12) {
-                return { countryCode: '54', localNumber: digits.slice(2) };
-            }
-            for (const c of COUNTRY_CODES) {
-                if (c.code !== '54' && digits.startsWith(c.code) && digits.length > c.code.length + 6) {
-                    return { countryCode: c.code, localNumber: digits.slice(c.code.length) };
+            const sortedCodes = [...COUNTRY_CODES].sort((a, b) => b.code.length - a.code.length);
+            for (const c of sortedCodes) {
+                if (digits.startsWith(c.code) && digits.length > c.code.length + 6) {
+                    let rest = digits.slice(c.code.length);
+                    if (c.code === '54' && rest.startsWith('9') && rest.length >= 11) {
+                        rest = rest.slice(1);
+                    }
+                    return { countryCode: c.code, localNumber: rest };
                 }
             }
             return { countryCode: '54', localNumber: digits };
@@ -329,21 +335,19 @@
             sessionExpiredNotice: initialAdminSession.expiredNotice,
             adminTab: 'dashboard',
             bookingFilter: 'all',
+            selectedIncomeDogIds: [],
             
-            // Calendar State
             currentYear: today.getFullYear(),
             currentMonth: today.getMonth(),
             adminYear: today.getFullYear(),
             adminMonth: today.getMonth(),
             
-            // Client Selection State
             selectedCheckIn: null,
             selectedCheckOut: null,
             lateCheckout: false,
             earlyCheckIn: false,
             clientCustomRate: '',
             
-            // Firestore Synced Data
             settings: {
                 hotelName: "Hotel Canino",
                 maxCapacity: 4,
@@ -364,13 +368,12 @@
             hostedDogs: [],
             blockedDates: [],
             
-            // UI Transient State
             submitting: false,
             dataLoaded: false
         };
 
         // ==========================================
-        // 3. UTILITY FUNCTIONS (DATES, FORMAT, LOGIC)
+        // 3. UTILITY FUNCTIONS
         // ==========================================
         function toDateStr(date) {
             const y = date.getFullYear();
@@ -538,29 +541,18 @@
 
             const dogsMap = new Map();
 
-            state.hostedDogs.forEach(dog => {
-                if (dog.status !== 'confirmada' && dog.status !== 'en_estadia') return;
-                const dogNights = getOccupiedNights(dog.checkIn, dog.checkOut, Boolean(dog.lateCheckout));
-                const overlaps = selectedNights.some(n => dogNights.includes(n));
-                if (overlaps) {
-                    dogsMap.set(dog.bookingId || dog.id, {
-                        id: dog.id,
-                        name: dog.dogName,
-                        photoUrl: dog.photoUrl || DEFAULT_DOGS_PHOTOS[0]
-                    });
-                }
-            });
-
             state.bookings.forEach(b => {
                 if (b.status !== 'confirmada' && b.status !== 'en_estadia') return;
-                if (dogsMap.has(b.id)) return;
                 const bNights = getOccupiedNights(b.checkIn, b.checkOut, b.lateCheckout);
                 const overlaps = selectedNights.some(n => bNights.includes(n));
                 if (overlaps) {
+                    const profile = state.hostedDogs.find(d =>
+                        (d.dogName || '').trim().toLowerCase() === (b.dogName || '').trim().toLowerCase()
+                    );
                     dogsMap.set(b.id, {
                         id: b.id,
                         name: b.dogName,
-                        photoUrl: b.dogPhotoUrl || DEFAULT_DOGS_PHOTOS[Math.abs(b.dogName.length) % DEFAULT_DOGS_PHOTOS.length]
+                        photoUrl: b.dogPhotoUrl || profile?.photoUrl || DEFAULT_DOGS_PHOTOS[Math.abs((b.dogName || 'd').length) % DEFAULT_DOGS_PHOTOS.length]
                     });
                 }
             });
@@ -596,7 +588,7 @@
         }
 
         // ==========================================
-        // 4. UI HELPERS (TOASTS, MODALS, CLIPBOARD)
+        // 4. UI HELPERS
         // ==========================================
         function showToast(message, type = 'success') {
             const container = document.getElementById('toast-container');
@@ -663,8 +655,17 @@
             }
             document.body.removeChild(textarea);
         }
-
         window.copyToClipboard = copyToClipboard;
+
+        window.copyBookingPhone = function(bookingId) {
+            const b = state.bookings.find(item => item.id === bookingId);
+            const clean = formatWhatsAppPhone(b?.whatsapp || '');
+            if (!clean) {
+                showToast("No hay número guardado para copiar.", "warning");
+                return;
+            }
+            copyToClipboard(clean, `Número ${clean} copiado`);
+        };
 
         window.payWithMercadoPago = function(alias) {
             const cleanAlias = (alias || state.settings.bankAlias || '').trim();
@@ -714,8 +715,35 @@
             window.open(waReviewUrl, '_blank', 'noopener,noreferrer');
         };
 
+        window.sendDepositConfirmedWhatsApp = function(bookingId) {
+            const b = state.bookings.find(item => item.id === bookingId);
+            if (!b) return;
+
+            const cleanPhone = formatWhatsAppPhone(b.whatsapp || '');
+            if (!cleanPhone) {
+                showToast("Esta reserva no tiene un número de WhatsApp cargado.", "warning");
+                return;
+            }
+
+            const total = Number(b.totalAmount) || 0;
+            const deposit = Number(b.depositAmount) || Math.round(total * ((Number(state.settings.depositPercentage) || 50) / 100));
+            const pendingBalance = Math.max(0, total - deposit);
+
+            const msg =
+                `¡Hola ${b.ownerName || 'familia'}! 🐾\n` +
+                `Confirmamos la recepción de tu seña para la estadía de *${b.dogName || 'tu perrito'}*.\n\n` +
+                `✅ *Reserva confirmada:*\n` +
+                `• Ingreso: ${formatFullDate(b.checkIn)} ${b.earlyCheckIn ? '(antes de las 10:00 hs)' : '(desde 12:00 hs)'}\n` +
+                `• Salida: ${formatFullDate(b.checkOut)} ${b.lateCheckout ? '(después de 13:00 hs)' : '(hasta 13:00 hs)'}\n` +
+                `• Seña recibida: ${formatCurrency(deposit)}\n` +
+                `• *Saldo pendiente al ingreso: ${formatCurrency(pendingBalance)}*\n\n` +
+                `¡Muchas gracias por confiar en ${state.settings.hotelName}! 💛`;
+
+            window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+        };
+
         // ==========================================
-        // 5. FIRESTORE DATA LAYER & SEEDING
+        // 5. FIRESTORE DATA LAYER
         // ==========================================
         function getSettingsRef() {
             return doc(db, 'artifacts', appId, 'public', 'data', 'config', 'settings');
@@ -769,10 +797,7 @@
                     state.settings = { ...state.settings, ...docSnap.data() };
                 }
                 checkAllLoaded();
-            }, (err) => {
-                console.error("Settings snapshot error:", err);
-                checkAllLoaded();
-            });
+            }, () => checkAllLoaded());
 
             onSnapshot(getBookingsCol(), (snapshot) => {
                 const list = [];
@@ -780,30 +805,21 @@
                 list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
                 state.bookings = list;
                 checkAllLoaded();
-            }, (err) => {
-                console.error("Bookings snapshot error:", err);
-                checkAllLoaded();
-            });
+            }, () => checkAllLoaded());
 
             onSnapshot(getHostedDogsCol(), (snapshot) => {
                 const list = [];
                 snapshot.forEach(d => list.push({ id: d.id, ...d.data() }));
                 state.hostedDogs = list;
                 checkAllLoaded();
-            }, (err) => {
-                console.error("HostedDogs snapshot error:", err);
-                checkAllLoaded();
-            });
+            }, () => checkAllLoaded());
 
             onSnapshot(getBlockedDatesCol(), (snapshot) => {
                 const list = [];
                 snapshot.forEach(d => list.push({ id: d.id, ...d.data() }));
                 state.blockedDates = list;
                 checkAllLoaded();
-            }, (err) => {
-                console.error("BlockedDates snapshot error:", err);
-                checkAllLoaded();
-            });
+            }, () => checkAllLoaded());
         }
 
         async function initApp() {
@@ -815,7 +831,6 @@
             onAuthStateChanged(auth, async (user) => {
                 if (user) {
                     state.user = user;
-                    // Si ya es una sesión real de Admin, mantenerla intacta y no pisar con anónimo
                     if (!user.isAnonymous && state.isAdminAuthenticated) {
                         await seedInitialDataIfNeeded();
                         setupRealtimeListeners();
@@ -880,7 +895,7 @@
         };
 
         // ==========================================
-        // 7. PUBLIC VIEW: CALENDAR & INTERACTIONS
+        // 7. PUBLIC VIEW: CALENDAR & BOOKING
         // ==========================================
         window.changePublicMonth = function(delta) {
             let m = state.currentMonth + delta;
@@ -1016,6 +1031,7 @@
                 (booking.whatsapp ? `• WhatsApp cliente: ${booking.whatsapp}\n` : '') +
                 `• Ingreso: ${formatFullDate(booking.checkIn)} ${booking.earlyCheckIn ? '(antes de las 10:00 hs)' : '(desde 12:00 hs)'}\n` +
                 `• Salida: ${formatFullDate(booking.checkOut)} ${booking.lateCheckout ? '(después de 13:00 hs)' : '(hasta 13:00 hs)'}\n` +
+                (booking.adaptationEnabled ? `• Día de adaptación: ${booking.adaptationDate ? formatFullDate(booking.adaptationDate) : 'A coordinar'} (${formatCurrency(state.settings.adaptationRate)})\n` : '') +
                 `• Noches: ${details.totalNights}\n` +
                 `• Noches especiales: ${specialNightsCount}\n` +
                 (booking.earlyCheckIn ? `• Ingreso antes de las 10:00 hs: +${formatCurrency(details.earlyCheckInFee)}\n` : '') +
@@ -1029,9 +1045,7 @@
 
             const cleanOwnerPhone = (state.settings.ownerWhatsapp || '').replace(/\D/g, '');
             const waUrl = `https://wa.me/${cleanOwnerPhone}?text=${encodeURIComponent(rawMessage)}`;
-            const plainTextMessage = rawMessage.replace(/\*/g, '');
-
-            return { waUrl, plainTextMessage, hasRate };
+            return { waUrl, hasRate };
         }
 
         window.submitBookingRequest = async function(e) {
@@ -1052,6 +1066,8 @@
             const accepted = document.getElementById('req-terms').checked;
             const photoInput = document.getElementById('req-dog-photo');
             const earlyCheckIn = Boolean(document.getElementById('req-early-checkin')?.checked ?? state.earlyCheckIn);
+            const adaptationEnabled = Boolean(document.getElementById('req-adaptation-enabled')?.checked);
+            const adaptationDate = document.getElementById('req-adaptation-date')?.value || '';
 
             const details = calculateStayDetails(
                 state.selectedCheckIn,
@@ -1072,6 +1088,15 @@
 
             if (!ownerName || !dogName) {
                 showToast("Completá tu nombre y el nombre de tu perrito.", "warning");
+                return;
+            }
+            if (!whatsapp) {
+                showToast("Ingresá tu número de WhatsApp para poder confirmar la reserva y pedir reseña.", "warning");
+                const waInput = document.getElementById('req-whatsapp');
+                if (waInput) {
+                    waInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    waInput.focus();
+                }
                 return;
             }
             if (!accepted) {
@@ -1108,6 +1133,9 @@
                     lateCheckout: state.lateCheckout,
                     earlyCheckIn: details.earlyCheckIn,
                     earlyCheckInFee: details.earlyCheckInFee,
+                    adaptationEnabled,
+                    adaptationDate,
+                    adaptationPaid: false,
                     notes,
                     privateNotes: "",
                     status: "pendiente_confirmacion",
@@ -1173,6 +1201,12 @@
                         <span class="text-brown-600">Check-out:</span>
                         <span class="font-bold text-brown-900">${formatFullDate(booking.checkOut)} ${booking.lateCheckout ? '(Post 13:00 hs)' : '(Hasta 13:00 hs)'}</span>
                     </div>
+                    ${booking.adaptationEnabled ? `
+                        <div class="flex justify-between">
+                            <span class="text-brown-600">Día de adaptación:</span>
+                            <span class="font-bold text-terracotta-600">${booking.adaptationDate ? formatFullDate(booking.adaptationDate) : 'A coordinar'} (${formatCurrency(state.settings.adaptationRate)})</span>
+                        </div>
+                    ` : ''}
                     <div class="flex justify-between">
                         <span class="text-brown-600">Estadía total:</span>
                         <span class="font-bold text-brown-900">${details.totalNights} ${details.totalNights === 1 ? 'noche' : 'noches'}</span>
@@ -1210,18 +1244,14 @@
                             <span>Seña para reserva (${state.settings.depositPercentage}%):</span>
                             <span>${formatCurrency(details.depositAmount)}</span>
                         </div>
-                    ` : `
-                        <div class="border-t border-cream-300 pt-2 text-xs text-brown-600 italic">
-                            El importe de la seña (${state.settings.depositPercentage}%) corresponde al presupuesto pasado por WhatsApp.
-                        </div>
-                    `}
+                    ` : ''}
                 </div>
 
                 <div class="mt-4 bg-brown-800 text-white rounded-2xl p-4">
                     <p class="text-xs text-cream-300 uppercase tracking-wider font-semibold">Datos para transferir la seña (${state.settings.depositPercentage}%)</p>
                     <p class="text-xs text-cream-200 mt-0.5">Titular: ${state.settings.accountHolder}</p>
                     <div class="mt-2.5 flex items-center justify-between gap-2 bg-brown-900/70 px-3.5 py-2.5 rounded-xl border border-brown-600">
-                        <button type="button" onclick="payWithMercadoPago('${safeAlias}')" title="Clic para copiar el alias e ir directo a Mercado Pago" class="font-mono font-bold text-base tracking-wide text-terracotta-400 hover:text-terracotta-300 underline decoration-dotted underline-offset-4 text-left flex items-center gap-1.5 transition cursor-pointer">
+                        <button type="button" onclick="payWithMercadoPago('${safeAlias}')" class="font-mono font-bold text-base tracking-wide text-terracotta-400 hover:text-terracotta-300 underline decoration-dotted underline-offset-4 text-left flex items-center gap-1.5 transition cursor-pointer">
                             <span>${state.settings.bankAlias}</span>
                             <i data-lucide="external-link" class="w-4 h-4 shrink-0"></i>
                         </button>
@@ -1308,7 +1338,6 @@
                         ${isPast ? 'disabled' : ''}
                         onclick="handlePublicDateClick('${dateStr}')"
                         class="${btnClasses}"
-                        title="${occ.isBlocked ? 'Fecha no disponible' : occ.isFull ? 'Cupo completo' : special ? 'Fecha especial (Tarifa doble)' : 'Disponible'}"
                     >
                         <span>${day}</span>
                         ${special && !isPast ? `<span class="absolute top-1 right-1.5 text-[9px] text-terracotta-600 font-extrabold">2x</span>` : ''}
@@ -1359,33 +1388,15 @@
                     </div>
 
                     <div class="mt-5 pt-4 border-t border-cream-200 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-brown-700">
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-3 h-3 rounded-full bg-sage-500"></span>
-                            <span>Disponible / Con amiguitos</span>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-3 h-3 rounded-full bg-amberstatus-500"></span>
-                            <span>Pendiente de confirmación</span>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-3 h-3 rounded-full bg-busystatus-500"></span>
-                            <span>Completo / No disponible</span>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-3 h-3 rounded-full bg-brown-700"></span>
-                            <span>Tu selección</span>
-                        </div>
+                        <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-sage-500"></span><span>Disponible / Con amiguitos</span></div>
+                        <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-amberstatus-500"></span><span>Pendiente de confirmación</span></div>
+                        <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-busystatus-500"></span><span>Completo / No disponible</span></div>
+                        <div class="flex items-center gap-1.5"><span class="w-3 h-3 rounded-full bg-brown-700"></span><span>Tu selección</span></div>
                     </div>
 
                     <div class="mt-4 space-y-2.5">
                         <div class="bg-cream-100 rounded-2xl p-3.5 border border-cream-300 flex items-start gap-3">
-                            <input 
-                                type="checkbox" 
-                                id="early-checkin-toggle" 
-                                ${state.earlyCheckIn ? 'checked' : ''} 
-                                onchange="toggleEarlyCheckIn(this.checked)"
-                                class="mt-1 w-4 h-4 rounded text-brown-700 focus:ring-terracotta-500 accent-brown-700 cursor-pointer"
-                            >
+                            <input type="checkbox" id="early-checkin-toggle" ${state.earlyCheckIn ? 'checked' : ''} onchange="toggleEarlyCheckIn(this.checked)" class="mt-1 w-4 h-4 rounded accent-brown-700 cursor-pointer">
                             <label for="early-checkin-toggle" class="text-xs sm:text-sm text-brown-800 cursor-pointer leading-snug">
                                 <strong>¿Ingresás antes de las 10:00 hs? (+${earlyFeeDisplay})</strong>
                                 <span class="block text-brown-600 text-xs mt-0.5">Entre las 10:00 y las 13:00 hs podés dejarlo sin costo adicional.</span>
@@ -1393,13 +1404,7 @@
                         </div>
 
                         <div class="bg-cream-100 rounded-2xl p-3.5 border border-cream-300 flex items-start gap-3">
-                            <input 
-                                type="checkbox" 
-                                id="late-checkout-toggle" 
-                                ${state.lateCheckout ? 'checked' : ''} 
-                                onchange="toggleLateCheckout(this.checked)"
-                                class="mt-1 w-4 h-4 rounded text-brown-700 focus:ring-terracotta-500 accent-brown-700 cursor-pointer"
-                            >
+                            <input type="checkbox" id="late-checkout-toggle" ${state.lateCheckout ? 'checked' : ''} onchange="toggleLateCheckout(this.checked)" class="mt-1 w-4 h-4 rounded accent-brown-700 cursor-pointer">
                             <label for="late-checkout-toggle" class="text-xs sm:text-sm text-brown-800 cursor-pointer leading-snug">
                                 <strong>¿Retirás a tu perrito después de las 13:00 hs?</strong>
                                 <span class="block text-brown-600 text-xs mt-0.5">El check-out estándar es hasta la 1 pm. Si se retira más tarde, se suma automáticamente 1 noche adicional.</span>
@@ -1418,11 +1423,9 @@
 
             return `
                 <div id="matching-dogs-section" class="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-cream-300 lg:sticky lg:top-6">
-                    <div class="flex items-center justify-between mb-3">
-                        <h2 class="font-display font-extrabold text-lg sm:text-xl text-brown-900">
-                            🐶 Perritos que compartirán estadía
-                        </h2>
-                    </div>
+                    <h2 class="font-display font-extrabold text-lg sm:text-xl text-brown-900 mb-3">
+                        🐶 Perritos que compartirán estadía
+                    </h2>
 
                     ${!hasSelection ? `
                         <div class="bg-cream-100 rounded-2xl p-6 text-center border border-dashed border-cream-300">
@@ -1449,12 +1452,7 @@
                             ${matchingDogs.map(dog => `
                                 <div class="group bg-cream-50 rounded-2xl p-3 border border-cream-300 flex flex-col items-center text-center hover:shadow-md transition">
                                     <div class="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden bg-cream-200 mb-2.5 shadow-inner ring-2 ring-white">
-                                        <img 
-                                            src="${dog.photoUrl}" 
-                                            alt="${dog.name}" 
-                                            onerror="this.src='${DEFAULT_DOGS_PHOTOS[0]}'"
-                                            class="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                                        >
+                                        <img src="${dog.photoUrl}" alt="${dog.name}" onerror="this.src='${DEFAULT_DOGS_PHOTOS[0]}'" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
                                     </div>
                                     <span class="font-display font-extrabold text-sm sm:text-base text-brown-900">${dog.name}</span>
                                     <span class="text-[11px] text-sage-600 font-semibold flex items-center gap-1 mt-0.5">
@@ -1481,7 +1479,7 @@
                             </p>
                             <p>🕐 <strong>Check-out:</strong> Hasta la 1 pm del día siguiente.</p>
                             <p class="bg-cream-100 p-3 rounded-xl border border-cream-300 text-xs sm:text-sm">
-                                👉 Esto significa que la estadía se cobra por noche completa. Si la retirada es después de la 1 pm, automáticamente se suma una noche adicional, ya que el perrito ocupa el espacio y el cuidado correspondiente a una nueva jornada.
+                                👉 Esto significa que la estadía se cobra por noche completa. Si la retirada es después de la 1 pm, automáticamente se suma una noche adicional.
                             </p>
                             <p class="bg-terracotta-500/10 text-brown-900 p-3 rounded-xl border border-terracotta-500/30 text-xs sm:text-sm font-medium">
                                 👉 En fechas especiales como Navidad y Año Nuevo se cobra el valor doble.
@@ -1494,36 +1492,24 @@
                         <ul class="mt-2.5 space-y-2 text-sm text-brown-800 list-disc pl-5">
                             <li>La estadía no incluye el alimento, por lo que cada familia debe traer la comida de su perrito.</li>
                             <li>Se respetan los horarios y rutinas de alimentación indicados por el tutor.</li>
-                            <li>Pueden traer su camita, mantita, juguete o algún premio, para que se sienta más cómodo y como en casa.</li>
+                            <li>Pueden traer su camita, mantita, juguete o algún premio.</li>
                         </ul>
                     </div>
 
                     <div class="border-b border-cream-200 pb-4">
-                        <h3 class="font-display font-extrabold text-lg text-brown-900">🐾 IMPORTANTE SOBRE LA CONVIVENCIA</h3>
+                        <h3 class="font-display font-extrabold text-lg text-brown-900">🐾 CONVIVENCIA Y ADAPTACIÓN</h3>
                         <div class="mt-2.5 space-y-2.5 text-sm text-brown-800 leading-relaxed">
-                            <p>El cuidado es compartido con otros perritos, por lo que no se reciben perros reactivos ni con dificultades para sociabilizar con otros perros, con el objetivo de mantener una convivencia tranquila y segura para todos 💛🐶.</p>
+                            <p>El cuidado es compartido con otros perritos; no se reciben perros reactivos ni con dificultades para sociabilizar.</p>
                             <p class="font-semibold text-brown-900">Antes de confirmar cualquier reserva, se necesita una foto del carnet de vacunación.</p>
-                            <p>También se coordina un día de adaptación. Son 4 horas (de 14:00 a 18:00) con un costo de <strong>${formatCurrency(state.settings.adaptationRate)}</strong>. Lo único necesario es su platito y una ración de comida.</p>
-                            <div class="bg-cream-100 p-4 rounded-2xl border border-cream-300">
-                                <p class="font-bold text-brown-900 mb-1.5">En la adaptación el perrito:</p>
-                                <ul class="space-y-1.5 text-xs sm:text-sm list-disc pl-5">
-                                    <li>Conoce el departamento y se familiariza con el entorno.</li>
-                                    <li>Interactúa con algunos de los otros perritos.</li>
-                                    <li>Tiene tiempo para generar confianza conmigo antes de su estadía.</li>
-                                    <li>Permite evaluar su comportamiento, nivel de sociabilidad y adaptación al grupo.</li>
-                                </ul>
-                                <p class="text-xs text-brown-600 mt-2">Esto nos permite asegurarnos de que se sienta cómodo y que la convivencia sea adecuada para todos.</p>
-                            </div>
+                            <p>Día de adaptación: 4 horas (de 14:00 a 18:00) con un costo de <strong>${formatCurrency(state.settings.adaptationRate)}</strong>.</p>
                         </div>
                     </div>
 
                     <div>
                         <h3 class="font-display font-extrabold text-lg text-brown-900">📅 RESERVAS</h3>
                         <ul class="mt-2.5 space-y-2 text-sm text-brown-800 list-disc pl-5">
-                            <li>Las reservas deben realizarse con días de anticipación.</li>
-                            <li>Para confirmar la fecha se solicita una seña del <strong>${state.settings.depositPercentage}%</strong>, la cual garantiza el lugar y permite organizar el espacio y los cuidados personalizados para cada perrito.</li>
-                            <li>En temporada alta la seña es sí o sí obligatoria para confirmar la reserva. Sin seña no se guarda el lugar.</li>
-                            <li>El ${100 - Number(state.settings.depositPercentage)}% restante se abona en efectivo al momento del ingreso.</li>
+                            <li>Se solicita una seña del <strong>${state.settings.depositPercentage}%</strong> para confirmar la fecha.</li>
+                            <li>El ${100 - Number(state.settings.depositPercentage)}% restante se abona al momento del ingreso.</li>
                         </ul>
                     </div>
                 </div>
@@ -1553,6 +1539,7 @@
             const hasRate = details.rateUsed > 0;
             const inputVal = state.clientCustomRate !== '' ? state.clientCustomRate : (Number(state.settings.nightlyRate) > 0 ? state.settings.nightlyRate : '');
             const earlyFeeDisplay = formatCurrency(state.settings.earlyCheckInFee ?? 25000);
+            const safeAlias = (state.settings.bankAlias || '').replace(/'/g, "\\'");
 
             return `
                 <div class="bg-brown-800 text-white rounded-3xl p-5 sm:p-6 shadow-lg animate-fade-in">
@@ -1561,9 +1548,7 @@
                             <i data-lucide="sparkles" class="w-5 h-5 text-terracotta-400"></i>
                             Resumen de tu estadía
                         </h3>
-                        <button type="button" onclick="clearSelection()" class="text-xs text-cream-300 hover:text-white underline">
-                            Cambiar fechas
-                        </button>
+                        <button type="button" onclick="clearSelection()" class="text-xs text-cream-300 hover:text-white underline">Cambiar fechas</button>
                     </div>
 
                     <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-brown-900/50 p-4 rounded-2xl border border-brown-600/50">
@@ -1590,17 +1575,7 @@
                         </label>
                         <div class="relative">
                             <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-brown-700 font-extrabold text-sm">$</span>
-                            <input 
-                                type="number" 
-                                id="client-custom-rate" 
-                                min="1" 
-                                step="any"
-                                required
-                                value="${inputVal}"
-                                oninput="updateClientCustomRate(this.value)"
-                                placeholder="Ingresá el valor por noche que te pasamos por WhatsApp"
-                                class="w-full pl-8 pr-4 py-2.5 rounded-xl bg-white text-brown-900 font-extrabold text-sm outline-none focus:ring-2 focus:ring-terracotta-400"
-                            >
+                            <input type="number" id="client-custom-rate" min="1" step="any" required value="${inputVal}" oninput="updateClientCustomRate(this.value)" placeholder="Ingresá el valor por noche que te pasamos por WhatsApp" class="w-full pl-8 pr-4 py-2.5 rounded-xl bg-white text-brown-900 font-extrabold text-sm outline-none focus:ring-2 focus:ring-terracotta-400">
                         </div>
                     </div>
 
@@ -1644,18 +1619,18 @@
                     </div>
 
                     <div>
-                        <label class="block text-xs font-bold text-brown-800 mb-1">Foto de tu perrito <span class="text-brown-600 font-normal">(opcional — se mostrará a otros clientes cuando tu reserva se confirme)</span></label>
+                        <label class="block text-xs font-bold text-brown-800 mb-1">Foto de tu perrito <span class="text-brown-600 font-normal">(opcional)</span></label>
                         <input type="file" id="req-dog-photo" accept="image/*" class="w-full text-xs text-brown-700 bg-cream-50 p-2 rounded-xl border border-cream-300 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:bg-brown-700 file:text-white file:font-bold cursor-pointer">
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <div>
-                            <label class="block text-xs font-bold text-brown-800 mb-1">WhatsApp de contacto <span class="text-brown-600 font-normal">(opcional)</span></label>
+                            <label class="block text-xs font-bold text-brown-800 mb-1">WhatsApp de contacto *</label>
                             <div class="flex gap-1.5">
                                 <select id="req-wa-country" class="px-2 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-xs font-bold shrink-0">
                                     ${renderCountryCodeOptions('54')}
                                 </select>
-                                <input type="tel" id="req-whatsapp" placeholder="Ej. 1165933331" class="w-full px-3 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-sm">
+                                <input type="tel" id="req-whatsapp" required placeholder="Ej. 1165933331" class="w-full px-3 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-sm">
                             </div>
                         </div>
                         <div>
@@ -1678,7 +1653,28 @@
 
                     <div>
                         <label class="block text-xs font-bold text-brown-800 mb-1">Observaciones importantes sobre el perrito</label>
-                        <textarea id="req-notes" rows="3" placeholder="Contanos sobre su carácter, sociabilidad con otros perros, horarios de comida, medicación o si ya realizó jornada de adaptación..." class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-sm"></textarea>
+                        <textarea id="req-notes" rows="3" placeholder="Contanos sobre su carácter, sociabilidad con otros perros, horarios de comida o medicación..." class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 focus:border-brown-700 focus:bg-white outline-none text-sm"></textarea>
+                    </div>
+
+                    <div class="bg-cream-100 p-4 rounded-2xl border border-cream-300 space-y-2.5">
+                        <label class="flex items-start gap-2.5 cursor-pointer">
+                            <input type="checkbox" id="req-adaptation-enabled" onchange="document.getElementById('req-adaptation-fields').classList.toggle('hidden', !this.checked)" class="mt-0.5 w-4 h-4 rounded accent-brown-700 cursor-pointer">
+                            <div class="text-xs sm:text-sm text-brown-800">
+                                <span class="font-bold">🐾 Agendar día de adaptación antes de la estadía (${formatCurrency(state.settings.adaptationRate)})</span>
+                                <p class="text-xs text-brown-600">De 14:00 a 18:00 hs. Podés dejarlo agendado y abonarlo con anticipación junto con la seña.</p>
+                            </div>
+                        </label>
+                        <div id="req-adaptation-fields" class="hidden pt-1 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                                <label class="block text-xs font-bold text-brown-700 mb-1">Fecha de adaptación</label>
+                                <input type="date" id="req-adaptation-date" class="w-full px-3.5 py-2.5 rounded-xl bg-white border border-cream-300 text-sm">
+                            </div>
+                            <div class="flex items-end">
+                                <button type="button" onclick="payWithMercadoPago('${safeAlias}')" class="w-full bg-[#009EE3] hover:bg-[#0086C3] text-white font-bold text-xs py-2.5 px-3.5 rounded-xl transition">
+                                    Abonar adaptación por Mercado Pago
+                                </button>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="bg-cream-100 p-3.5 rounded-2xl border border-cream-300 flex items-start gap-3">
@@ -1846,6 +1842,18 @@
             render();
         };
 
+        window.toggleIncomeDogFilter = function(bookingId) {
+            const idx = state.selectedIncomeDogIds.indexOf(bookingId);
+            if (idx >= 0) state.selectedIncomeDogIds.splice(idx, 1);
+            else state.selectedIncomeDogIds.push(bookingId);
+            render();
+        };
+
+        window.clearIncomeDogFilter = function() {
+            state.selectedIncomeDogIds = [];
+            render();
+        };
+
         window.changeAdminMonth = function(delta) {
             let m = state.adminMonth + delta;
             let y = state.adminYear;
@@ -1871,23 +1879,6 @@
             try {
                 if (!isLocalFallback) {
                     await updateDoc(doc(getBookingsCol(), bookingId), { status: newStatus });
-                    const linkedDog = state.hostedDogs.find(d => d.bookingId === bookingId);
-                    if (linkedDog) {
-                        await updateDoc(doc(getHostedDogsCol(), linkedDog.id), {
-                            status: newStatus,
-                            lateCheckout: Boolean(booking.lateCheckout)
-                        });
-                    } else if (newStatus === 'confirmada' || newStatus === 'en_estadia') {
-                        await addDoc(getHostedDogsCol(), {
-                            dogName: booking.dogName,
-                            photoUrl: booking.dogPhotoUrl || DEFAULT_DOGS_PHOTOS[Math.abs(booking.dogName.length) % DEFAULT_DOGS_PHOTOS.length],
-                            checkIn: booking.checkIn,
-                            checkOut: booking.checkOut,
-                            lateCheckout: Boolean(booking.lateCheckout),
-                            status: newStatus,
-                            bookingId: booking.id
-                        });
-                    }
                 } else {
                     booking.status = newStatus;
                     render();
@@ -1924,7 +1915,16 @@
                     booking[field] = newVal;
                     render();
                 }
-                showToast(field === 'depositPaid' ? (newVal ? "Seña marcada como recibida" : "Seña marcada como pendiente") : (newVal ? "Saldo total marcado como pagado" : "Saldo marcado como pendiente"), "success");
+                if (field === 'depositPaid') {
+                    if (newVal) {
+                        showToast("Seña marcada como recibida. Abriendo WhatsApp para confirmar 🐾", "success");
+                        window.sendDepositConfirmedWhatsApp(bookingId);
+                    } else {
+                        showToast("Seña marcada como pendiente", "success");
+                    }
+                } else {
+                    showToast(newVal ? "Saldo total marcado como pagado" : "Saldo marcado como pendiente", "success");
+                }
             } catch (err) {
                 showToast("Error al actualizar pago", "error");
             }
@@ -1955,12 +1955,12 @@
                         </div>
                     </div>
                     <div>
-                        <label class="block text-xs font-bold text-brown-700 mb-1">WhatsApp del tutor (para confirmaciones o link de reseña)</label>
+                        <label class="block text-xs font-bold text-brown-700 mb-1">WhatsApp del tutor *</label>
                         <div class="flex gap-2">
                             <select id="edit-b-wa-country" class="px-2.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 text-xs font-bold shrink-0">
                                 ${renderCountryCodeOptions(parsedWa.countryCode)}
                             </select>
-                            <input type="tel" id="edit-b-whatsapp" value="${parsedWa.localNumber}" placeholder="Ej. 1165933331" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                            <input type="tel" id="edit-b-whatsapp" required value="${parsedWa.localNumber}" placeholder="Ej. 1165933331" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                         </div>
                     </div>
                     <div class="grid grid-cols-2 gap-3">
@@ -1972,6 +1972,13 @@
                             <label class="block text-xs font-bold text-brown-700 mb-1">Check-out</label>
                             <input type="date" id="edit-b-out" value="${b.checkOut}" required class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                         </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-cream-100 p-3 rounded-xl border border-cream-300">
+                        <label class="flex items-center gap-2 text-xs font-semibold text-brown-800 cursor-pointer">
+                            <input type="checkbox" id="edit-b-adaptation" ${b.adaptationEnabled ? 'checked' : ''} class="w-4 h-4 accent-brown-700">
+                            <span>Día de adaptación</span>
+                        </label>
+                        <input type="date" id="edit-b-adaptation-date" value="${b.adaptationDate || ''}" class="px-3 py-1.5 rounded-lg bg-white border border-cream-300 text-xs">
                     </div>
                     <div class="space-y-2">
                         <div class="flex items-center gap-2 bg-cream-100 p-3 rounded-xl border border-cream-300">
@@ -1986,11 +1993,10 @@
                     <div>
                         <label class="block text-xs font-bold text-brown-700 mb-1">Fotografía del perrito (para vista pública)</label>
                         <input type="file" id="edit-b-photo-file" accept="image/*" class="w-full text-xs text-brown-700 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-brown-700 file:text-white file:font-bold">
-                        <p class="text-[11px] text-brown-600 mt-1">Opcional: subí una foto para mostrar cuando la reserva esté confirmada.</p>
                     </div>
                     <div>
                         <label class="block text-xs font-bold text-brown-700 mb-1">Observaciones privadas (solo admin)</label>
-                        <textarea id="edit-b-private" rows="2" placeholder="Notas internas, vacunas verificadas, adaptación..." class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">${b.privateNotes || ''}</textarea>
+                        <textarea id="edit-b-private" rows="2" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">${b.privateNotes || ''}</textarea>
                     </div>
                     <div class="flex justify-end gap-2 pt-2">
                         <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-cream-200 font-bold text-brown-800">Cancelar</button>
@@ -2012,16 +2018,21 @@
             const whatsapp = waLocalNumber ? buildWhatsAppNumber(waCountryCode, waLocalNumber) : '';
             const checkIn = document.getElementById('edit-b-in').value;
             const checkOut = document.getElementById('edit-b-out').value;
+            const adaptationEnabled = document.getElementById('edit-b-adaptation').checked;
+            const adaptationDate = document.getElementById('edit-b-adaptation-date').value || '';
             const earlyCheckIn = document.getElementById('edit-b-early').checked;
             const lateCheckout = document.getElementById('edit-b-late').checked;
             const privateNotes = document.getElementById('edit-b-private').value.trim();
             const fileInput = document.getElementById('edit-b-photo-file');
 
+            if (!whatsapp) {
+                showToast("El número de WhatsApp del tutor es obligatorio.", "warning");
+                return;
+            }
             if (checkOut <= checkIn) {
                 showToast("La salida debe ser posterior al ingreso.", "error");
                 return;
             }
-
             if (b.status === 'confirmada' || b.status === 'en_estadia') {
                 const check = isRangeAvailable(checkIn, checkOut, lateCheckout, bookingId);
                 if (!check.valid) {
@@ -2049,6 +2060,8 @@
                 whatsapp,
                 checkIn,
                 checkOut,
+                adaptationEnabled,
+                adaptationDate,
                 earlyCheckIn,
                 earlyCheckInFee: details.earlyCheckInFee,
                 lateCheckout,
@@ -2063,16 +2076,6 @@
             try {
                 if (!isLocalFallback) {
                     await updateDoc(doc(getBookingsCol(), bookingId), updates);
-                    const linkedDog = state.hostedDogs.find(d => d.bookingId === bookingId);
-                    if (linkedDog) {
-                        await updateDoc(doc(getHostedDogsCol(), linkedDog.id), {
-                            dogName,
-                            checkIn,
-                            checkOut,
-                            lateCheckout,
-                            ...(photoUrl ? { photoUrl } : {})
-                        });
-                    }
                 } else {
                     Object.assign(b, updates);
                     render();
@@ -2086,104 +2089,61 @@
 
         window.deleteBookingRecord = async function(bookingId) {
             const booking = state.bookings.find(b => b.id === bookingId);
-            const linkedDog = state.hostedDogs.find(d => d.bookingId === bookingId);
-            const targetName = booking?.dogName || linkedDog?.dogName || "esta reserva";
-
-            const confirmed = confirm(
-                `¿Estás seguro de que querés eliminar la reserva de ${targetName}? Esta acción no se puede deshacer.`
-            );
+            const confirmed = confirm(`¿Estás seguro de que querés eliminar la reserva de ${booking?.dogName || 'esta reserva'}?`);
             if (!confirmed) return;
 
             try {
                 if (!isLocalFallback) {
                     await deleteDoc(doc(getBookingsCol(), bookingId));
-                    if (linkedDog) {
-                        await deleteDoc(doc(getHostedDogsCol(), linkedDog.id));
-                    }
                 } else {
                     state.bookings = state.bookings.filter(b => b.id !== bookingId);
                     render();
                 }
                 showToast("Reserva eliminada", "info");
             } catch (err) {
-                console.error("Error al eliminar reserva:", err);
                 showToast("Error al eliminar", "error");
             }
         };
 
+        // Pestaña: Datos de los perritos (solo foto, nombre, dueño y número)
         window.openDogFormModal = function(dogId = null) {
             const dog = dogId ? state.hostedDogs.find(d => d.id === dogId) : null;
-            const linkedBooking = dog?.bookingId ? state.bookings.find(b => b.id === dog.bookingId) : null;
-
-            const defaultOwner = linkedBooking?.ownerName && linkedBooking.ownerName !== "Carga manual"
-                ? linkedBooking.ownerName
-                : (dog?.ownerName || "");
-
-            const defaultRate = linkedBooking?.nightlyRateApplied
-                || dog?.nightlyRateApplied
-                || Number(state.settings?.nightlyRate || 0);
-
-            const isLateCheckout = Boolean(dog?.lateCheckout ?? linkedBooking?.lateCheckout);
+            const parsedWa = parseWhatsAppNumber(dog?.whatsapp || '');
 
             openModal(`
                 <div class="flex items-center justify-between mb-4">
                     <h3 class="font-display font-extrabold text-xl text-brown-900">
-                        ${dog ? 'Editar Perrito Alojado' : 'Agregar Perrito Alojado 🐶'}
+                        ${dog ? 'Editar Datos del Perrito' : 'Agregar Datos del Perrito 🐶'}
                     </h3>
                     <button onclick="closeModal()" class="p-1.5 rounded-xl hover:bg-cream-200 text-brown-600">
                         <i data-lucide="x" class="w-5 h-5"></i>
                     </button>
                 </div>
                 <form onsubmit="saveHostedDog(event, '${dog ? dog.id : ''}')" class="space-y-4 text-sm">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            <label class="block text-xs font-bold text-brown-700 mb-1">Nombre del perrito *</label>
-                            <input type="text" id="dog-form-name" value="${dog ? dog.dogName : ''}" required placeholder="Ej. Simba" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-bold text-brown-700 mb-1">Nombre del tutor *</label>
-                            <input type="text" id="dog-form-owner" value="${defaultOwner}" required placeholder="Ej. María" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                    <div>
+                        <label class="block text-xs font-bold text-brown-700 mb-1">Nombre del perrito *</label>
+                        <input type="text" id="dog-form-name" value="${dog ? (dog.dogName || '') : ''}" required placeholder="Ej. Simba" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-brown-700 mb-1">Nombre del dueño / tutor *</label>
+                        <input type="text" id="dog-form-owner" value="${dog ? (dog.ownerName || '') : ''}" required placeholder="Ej. María" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-brown-700 mb-1">Número de WhatsApp *</label>
+                        <div class="flex gap-2">
+                            <select id="dog-form-wa-country" class="px-2.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 text-xs font-bold shrink-0">
+                                ${renderCountryCodeOptions(parsedWa.countryCode)}
+                            </select>
+                            <input type="tel" id="dog-form-whatsapp" value="${parsedWa.localNumber}" required placeholder="Ej. 1165933331" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                         </div>
                     </div>
                     <div>
-                        <label class="block text-xs font-bold text-brown-700 mb-1">Fotografía del perrito *</label>
-                        <input type="file" id="dog-form-file" accept="image/*" ${dog ? '' : 'required'} class="w-full text-xs text-brown-700 file:mr-3 file:py-2 file:px-3.5 file:rounded-xl file:border-0 file:bg-brown-700 file:text-white file:font-bold">
-                        <p class="text-[11px] text-brown-600 mt-1">Se optimizará automáticamente para mostrarse rápido en celulares.</p>
-                    </div>
-                    <div class="grid grid-cols-2 gap-3">
-                        <div>
-                            <label class="block text-xs font-bold text-brown-700 mb-1">Fecha de ingreso *</label>
-                            <input type="date" id="dog-form-in" value="${dog ? dog.checkIn : getTodayStr()}" required class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-bold text-brown-700 mb-1">Fecha de salida *</label>
-                            <input type="date" id="dog-form-out" value="${dog ? dog.checkOut : addDays(getTodayStr(), 3)}" required class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
-                        </div>
-                    </div>
-                    <div class="flex items-start gap-2.5 bg-cream-100 p-3 rounded-xl border border-cream-300">
-                        <input type="checkbox" id="dog-form-late" ${isLateCheckout ? 'checked' : ''} class="mt-0.5 w-4 h-4 rounded accent-brown-700 cursor-pointer">
-                        <label for="dog-form-late" class="text-xs font-semibold text-brown-800 cursor-pointer leading-snug">
-                            Salida después de las 13:00 hs (+1 noche adicional)
-                            <span class="block text-[11px] font-normal text-brown-600 mt-0.5">Suma automáticamente una noche más al total de la estadía.</span>
-                        </label>
-                    </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            <label class="block text-xs font-bold text-brown-700 mb-1">Costo por noche ($) *</label>
-                            <input type="number" id="dog-form-rate" value="${defaultRate}" min="0" step="any" required placeholder="Ej. 42500" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
-                        </div>
-                        <div>
-                            <label class="block text-xs font-bold text-brown-700 mb-1">Estado de la reserva</label>
-                            <select id="dog-form-status" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 font-semibold">
-                                <option value="confirmada" ${dog?.status === 'confirmada' ? 'selected' : ''}>Confirmada (Visible en web pública)</option>
-                                <option value="en_estadia" ${dog?.status === 'en_estadia' ? 'selected' : ''}>En estadía (Visible en web pública)</option>
-                                <option value="finalizada" ${dog?.status === 'finalizada' ? 'selected' : ''}>Finalizada</option>
-                            </select>
-                        </div>
+                        <label class="block text-xs font-bold text-brown-700 mb-1">Fotografía del perrito ${dog ? '' : '*'}</label>
+                        <input type="file" id="dog-form-file" accept="image/*" ${dog ? '' : 'required'} class="w-full text-xs text-brown-700 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-brown-700 file:text-white file:font-bold">
                     </div>
                     <div class="flex justify-end gap-2 pt-2">
                         <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-cream-200 font-bold text-brown-800">Cancelar</button>
-                        <button type="submit" class="px-5 py-2.5 rounded-xl bg-terracotta-500 hover:bg-terracotta-600 text-white font-bold">Guardar Perrito</button>
+                        <button type="submit" class="px-5 py-2.5 rounded-xl bg-terracotta-500 hover:bg-terracotta-600 text-white font-bold">Guardar</button>
                     </div>
                 </form>
             `);
@@ -2192,97 +2152,35 @@
         window.saveHostedDog = async function(e, dogId) {
             e.preventDefault();
             const dogName = document.getElementById('dog-form-name').value.trim();
-            const ownerName = document.getElementById('dog-form-owner').value.trim() || "Carga manual";
-            const checkIn = document.getElementById('dog-form-in').value;
-            const checkOut = document.getElementById('dog-form-out').value;
-            const lateCheckout = document.getElementById('dog-form-late').checked;
-            const customRate = Math.max(0, Number(document.getElementById('dog-form-rate').value || 0));
-            const status = document.getElementById('dog-form-status').value;
+            const ownerName = document.getElementById('dog-form-owner').value.trim();
+            const waCountry = document.getElementById('dog-form-wa-country')?.value || '54';
+            const waLocal = document.getElementById('dog-form-whatsapp').value.trim();
+            const whatsapp = waLocal ? buildWhatsAppNumber(waCountry, waLocal) : '';
             const fileInput = document.getElementById('dog-form-file');
 
-            if (checkOut <= checkIn) {
-                showToast("La salida debe ser posterior al ingreso.", "error");
+            if (!whatsapp) {
+                showToast("Ingresá el número de WhatsApp del dueño.", "warning");
                 return;
             }
-
-            const details = calculateStayDetails(checkIn, checkOut, lateCheckout, customRate > 0 ? customRate : null);
 
             let photoUrl = dogId ? state.hostedDogs.find(d => d.id === dogId)?.photoUrl : DEFAULT_DOGS_PHOTOS[0];
             if (fileInput.files && fileInput.files[0]) {
                 photoUrl = await compressImageToDataURL(fileInput.files[0]);
             }
 
-            const shouldBeConfirmedInDashboard = status === 'confirmada' || status === 'en_estadia';
-
-            const bookingPayload = {
-                dogName,
-                ownerName,
-                dogPhotoUrl: photoUrl,
-                whatsapp: "",
-                checkIn,
-                checkOut,
-                lateCheckout,
-                earlyCheckIn: false,
-                earlyCheckInFee: 0,
-                notes: "Reserva cargada manualmente desde el panel.",
-                privateNotes: "",
-                nightlyRateApplied: details.rateUsed,
-                nightsCount: details.totalNights,
-                specialNightsCount: details.specialNightsCount,
-                totalAmount: details.totalAmount,
-                depositAmount: details.depositAmount,
-                depositPaid: false,
-                balancePaid: false,
-                status: 'confirmada',
-                source: 'manual_dog',
-                createdAt: new Date().toISOString()
-            };
-
             const dogPayload = {
                 dogName,
                 ownerName,
-                nightlyRateApplied: details.rateUsed,
-                photoUrl,
-                checkIn,
-                checkOut,
-                lateCheckout,
-                status
+                whatsapp,
+                photoUrl
             };
 
             try {
                 if (!isLocalFallback) {
                     if (dogId) {
-                        const existingDog = state.hostedDogs.find(d => d.id === dogId);
-                        let linkedBookingId = existingDog?.bookingId || "";
-
-                        if (shouldBeConfirmedInDashboard) {
-                            if (linkedBookingId) {
-                                await updateDoc(doc(getBookingsCol(), linkedBookingId), bookingPayload);
-                            } else {
-                                const newBookingRef = await addDoc(getBookingsCol(), bookingPayload);
-                                linkedBookingId = newBookingRef.id;
-                            }
-                        } else if (linkedBookingId) {
-                            await updateDoc(doc(getBookingsCol(), linkedBookingId), {
-                                status: 'cancelada'
-                            });
-                        }
-
-                        await updateDoc(doc(getHostedDogsCol(), dogId), {
-                            ...dogPayload,
-                            bookingId: linkedBookingId
-                        });
+                        await updateDoc(doc(getHostedDogsCol(), dogId), dogPayload);
                     } else {
-                        let linkedBookingId = "";
-                        if (shouldBeConfirmedInDashboard) {
-                            const newBookingRef = await addDoc(getBookingsCol(), bookingPayload);
-                            linkedBookingId = newBookingRef.id;
-                        }
-
-                        await addDoc(getHostedDogsCol(), {
-                            ...dogPayload,
-                            bookingId: linkedBookingId
-                        });
+                        await addDoc(getHostedDogsCol(), dogPayload);
                     }
                 } else {
                     if (dogId) {
@@ -2290,40 +2188,31 @@
                         Object.assign(d, dogPayload);
                     } else {
                         state.hostedDogs.push({ id: 'dog-' + Date.now(), ...dogPayload });
-                        if (shouldBeConfirmedInDashboard) {
-                            state.bookings.unshift({ id: 'b-local-' + Date.now(), ...bookingPayload });
-                        }
                     }
                     render();
                 }
                 closeModal();
-                showToast("Perrito guardado y sincronizado con el panel y la web pública 🐶", "success");
+                showToast("Datos del perrito guardados 🐶", "success");
             } catch (err) {
-                console.error("Error al guardar perrito:", err);
-                showToast("Error al guardar perrito", "error");
+                console.error("Error al guardar datos del perrito:", err);
+                showToast("Error al guardar", "error");
             }
         };
 
         window.deleteHostedDog = async function(dogId) {
             const dog = state.hostedDogs.find(d => d.id === dogId);
-            const confirmed = confirm(
-                `¿Estás seguro de que querés eliminar el registro de ${dog?.dogName || 'este perrito'}? Esta acción no se puede deshacer.`
-            );
+            const confirmed = confirm(`¿Eliminar la ficha de ${dog?.dogName || 'este perrito'}?`);
             if (!confirmed) return;
 
             try {
                 if (!isLocalFallback) {
-                    if (dog?.bookingId) {
-                        await deleteDoc(doc(getBookingsCol(), dog.bookingId));
-                    }
                     await deleteDoc(doc(getHostedDogsCol(), dogId));
                 } else {
                     state.hostedDogs = state.hostedDogs.filter(d => d.id !== dogId);
                     render();
                 }
-                showToast("Registro eliminado", "info");
+                showToast("Ficha eliminada", "info");
             } catch (err) {
-                console.error("Error al eliminar perrito:", err);
                 showToast("Error al eliminar", "error");
             }
         };
@@ -2334,8 +2223,7 @@
             const reason = document.getElementById('block-reason-input').value.trim() || "Fecha bloqueada";
             if (!date) return;
 
-            const existing = state.blockedDates.find(b => b.date === date);
-            if (existing) {
+            if (state.blockedDates.find(b => b.date === date)) {
                 showToast("Esa fecha ya está bloqueada.", "warning");
                 return;
             }
@@ -2393,7 +2281,7 @@
                     state.settings = updatedSettings;
                     render();
                 }
-                showToast("Configuración, tarifas y mensaje de reseña actualizados", "success");
+                showToast("Configuración guardada", "success");
             } catch (err) {
                 showToast("Error al guardar configuración", "error");
             }
@@ -2403,41 +2291,20 @@
             const val = document.getElementById('new-special-date').value.trim();
             if (!val) return;
             if (!/^\d{2}-\d{2}$/.test(val) && !/^\d{4}-\d{2}-\d{2}$/.test(val)) {
-                showToast("Usá formato MM-DD (ej. 12-24) o YYYY-MM-DD", "warning");
+                showToast("Usá formato MM-DD (ej. 12-24)", "warning");
                 return;
             }
-            if (state.settings.specialDates.includes(val)) {
-                showToast("Esa fecha ya está en la lista", "warning");
-                return;
-            }
+            if (state.settings.specialDates.includes(val)) return;
             const nextList = [...state.settings.specialDates, val];
-            try {
-                if (!isLocalFallback) {
-                    await updateDoc(getSettingsRef(), { specialDates: nextList });
-                } else {
-                    state.settings.specialDates = nextList;
-                    render();
-                }
-                document.getElementById('new-special-date').value = '';
-                showToast("Fecha especial agregada", "success");
-            } catch (err) {
-                showToast("Error al agregar fecha", "error");
-            }
+            if (!isLocalFallback) await updateDoc(getSettingsRef(), { specialDates: nextList });
+            else { state.settings.specialDates = nextList; render(); }
+            document.getElementById('new-special-date').value = '';
         };
 
         window.removeSpecialDate = async function(dateTag) {
             const nextList = state.settings.specialDates.filter(d => d !== dateTag);
-            try {
-                if (!isLocalFallback) {
-                    await updateDoc(getSettingsRef(), { specialDates: nextList });
-                } else {
-                    state.settings.specialDates = nextList;
-                    render();
-                }
-                showToast("Fecha especial quitada", "info");
-            } catch (err) {
-                showToast("Error al quitar fecha", "error");
-            }
+            if (!isLocalFallback) await updateDoc(getSettingsRef(), { specialDates: nextList });
+            else { state.settings.specialDates = nextList; render(); }
         };
 
         // ==========================================
@@ -2466,23 +2333,11 @@
                 return getOccupiedNights(b.checkIn, b.checkOut, b.lateCheckout).includes(todayStr);
             }).length;
 
-            const y = today.getFullYear();
-            const m = today.getMonth();
-            const daysInM = new Date(y, m + 1, 0).getDate();
-            let occupiedDays = 0;
-            let availableDays = 0;
-            for (let d = 1; d <= daysInM; d++) {
-                const ds = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-                const occ = getDateOccupancy(ds);
-                if (occ.confirmedCount > 0 || occ.isBlocked) occupiedDays++;
-                if (occ.isAvailable && ds >= todayStr) availableDays++;
-            }
-
             const pendingList = state.bookings.filter(b => b.status === 'pendiente_confirmacion' || b.status === 'pendiente_sena');
 
             return `
                 <div class="space-y-6 animate-fade-in">
-                    <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
+                    <div class="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
                         <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
                             <span class="text-xs text-brown-600 font-semibold">Confirmadas</span>
                             <p class="font-display font-extrabold text-2xl text-sage-600 mt-1">${confirmedTotal}</p>
@@ -2499,21 +2354,13 @@
                             <span class="text-xs text-brown-600 font-semibold">Alojados hoy</span>
                             <p class="font-display font-extrabold text-2xl text-terracotta-600 mt-1">${hostedToday} / ${state.settings.maxCapacity}</p>
                         </div>
-                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
-                            <span class="text-xs text-brown-600 font-semibold">Días ocupados (mes)</span>
-                            <p class="font-display font-extrabold text-2xl text-brown-800 mt-1">${occupiedDays}</p>
-                        </div>
-                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
-                            <span class="text-xs text-brown-600 font-semibold">Días disp. (mes)</span>
-                            <p class="font-display font-extrabold text-2xl text-sage-600 mt-1">${availableDays}</p>
-                        </div>
                     </div>
 
                     <div class="bg-white rounded-3xl p-5 sm:p-6 border border-cream-300 shadow-xs">
                         <div class="flex items-center justify-between mb-4">
                             <h3 class="font-display font-extrabold text-lg text-brown-900 flex items-center gap-2">
                                 <i data-lucide="bell-ring" class="w-5 h-5 text-amberstatus-500"></i>
-                                Solicitudes pendientes de revisión (${pendingList.length})
+                                Solicitudes pendientes (${pendingList.length})
                             </h3>
                             <button onclick="setAdminTab('bookings')" class="text-xs font-bold text-terracotta-600 hover:underline">Ver todas</button>
                         </div>
@@ -2534,12 +2381,8 @@
                                             </p>
                                         </div>
                                         <div class="flex items-center gap-2 shrink-0">
-                                            <button onclick="updateBookingStatus('${b.id}', 'confirmada')" class="bg-sage-500 hover:bg-sage-600 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition">
-                                                Confirmar
-                                            </button>
-                                            <button onclick="openEditBookingModal('${b.id}')" class="bg-white hover:bg-cream-200 border border-cream-300 text-brown-800 text-xs font-bold px-3 py-2 rounded-xl transition">
-                                                Detalles
-                                            </button>
+                                            <button onclick="updateBookingStatus('${b.id}', 'confirmada')" class="bg-sage-500 hover:bg-sage-600 text-white text-xs font-bold px-3.5 py-2 rounded-xl transition">Confirmar</button>
+                                            <button onclick="openEditBookingModal('${b.id}')" class="bg-white hover:bg-cream-200 border border-cream-300 text-brown-800 text-xs font-bold px-3 py-2 rounded-xl transition">Detalles</button>
                                         </div>
                                     </div>
                                 `).join('')}
@@ -2609,6 +2452,7 @@
                                                     <span class="text-brown-600">Fechas:</span>
                                                     <span class="font-bold text-brown-900">${formatFullDate(b.checkIn)} → ${formatFullDate(b.checkOut)} (${nightsVal} ${nightsVal === 1 ? 'noche' : 'noches'})</span>
                                                 </div>
+                                                ${b.adaptationEnabled ? `<div class="text-brown-800 font-semibold">• 🐾 Adaptación agendada: ${b.adaptationDate ? formatFullDate(b.adaptationDate) : 'A coordinar'} (${formatCurrency(state.settings.adaptationRate)})</div>` : ''}
                                                 ${b.earlyCheckIn ? `<div class="text-terracotta-600 font-semibold">• Ingreso antes de las 10:00 hs (+${formatCurrency(earlyFeeVal)})</div>` : ''}
                                                 ${specialNightsVal > 0 ? `<div class="text-terracotta-600 font-semibold">• Incluye ${specialNightsVal} ${specialNightsVal === 1 ? 'noche especial' : 'noches especiales'} (2x)</div>` : ''}
                                                 ${b.lateCheckout ? `<div class="text-terracotta-600 font-semibold">• Retiro después de las 13:00 hs (+1 noche incluida)</div>` : ''}
@@ -2636,19 +2480,27 @@
                                         <div class="pt-3 border-t border-cream-200 flex flex-wrap items-center justify-between gap-2">
                                             <div class="flex items-center gap-1.5">
                                                 ${cleanWa ? `
-                                                    <a href="https://wa.me/${cleanWa}" target="_blank" class="p-2 rounded-xl bg-sage-100 text-sage-600 hover:bg-sage-500 hover:text-white transition" title="Escribir por WhatsApp">
+                                                    <a href="https://wa.me/${cleanWa}" target="_blank" rel="noopener,noreferrer" class="p-2 rounded-xl bg-sage-100 text-sage-600 hover:bg-sage-500 hover:text-white transition" title="Abrir chat (${cleanWa})">
                                                         <i data-lucide="message-circle" class="w-4 h-4"></i>
                                                     </a>
+                                                    <button type="button" onclick="copyBookingPhone('${b.id}')" class="p-2 rounded-xl bg-cream-100 text-brown-700 hover:bg-cream-200 transition" title="Copiar número (${cleanWa})">
+                                                        <i data-lucide="copy" class="w-4 h-4"></i>
+                                                    </button>
+                                                ` : ''}
+                                                ${b.depositPaid && cleanWa ? `
+                                                    <button type="button" onclick="sendDepositConfirmedWhatsApp('${b.id}')" class="p-2 rounded-xl bg-sage-100 text-sage-700 hover:bg-sage-600 hover:text-white transition" title="Enviar confirmación de seña por WhatsApp">
+                                                        <i data-lucide="badge-check" class="w-4 h-4"></i>
+                                                    </button>
                                                 ` : ''}
                                                 ${b.status === 'finalizada' && cleanWa ? `
-                                                    <button onclick="sendReviewWhatsApp('${b.id}')" class="p-2 rounded-xl bg-amberstatus-100 text-amberstatus-600 hover:bg-amberstatus-500 hover:text-white transition" title="Enviar link de reseña Google Maps">
+                                                    <button type="button" onclick="sendReviewWhatsApp('${b.id}')" class="p-2 rounded-xl bg-amberstatus-100 text-amberstatus-600 hover:bg-amberstatus-500 hover:text-white transition" title="Enviar link de reseña Google Maps">
                                                         <i data-lucide="star" class="w-4 h-4"></i>
                                                     </button>
                                                 ` : ''}
-                                                <button onclick="openEditBookingModal('${b.id}')" class="p-2 rounded-xl bg-cream-200 text-brown-800 hover:bg-cream-300 transition" title="Editar / Notas / Foto">
+                                                <button type="button" onclick="openEditBookingModal('${b.id}')" class="p-2 rounded-xl bg-cream-200 text-brown-800 hover:bg-cream-300 transition" title="Editar">
                                                     <i data-lucide="pencil" class="w-4 h-4"></i>
                                                 </button>
-                                                <button onclick="deleteBookingRecord('${b.id}')" class="p-2 rounded-xl bg-busystatus-100 text-busystatus-600 hover:bg-busystatus-500 hover:text-white transition" title="Eliminar">
+                                                <button type="button" onclick="deleteBookingRecord('${b.id}')" class="p-2 rounded-xl bg-busystatus-100 text-busystatus-600 hover:bg-busystatus-500 hover:text-white transition" title="Eliminar">
                                                     <i data-lucide="trash-2" class="w-4 h-4"></i>
                                                 </button>
                                             </div>
@@ -2671,44 +2523,159 @@
             `;
         }
 
+        function renderAdminIncome() {
+            const validBookings = state.bookings.filter(b => b.status !== 'cancelada');
+            const selectedIds = state.selectedIncomeDogIds || [];
+            const filtered = selectedIds.length === 0
+                ? validBookings
+                : validBookings.filter(b => selectedIds.includes(b.id));
+
+            let totalStays = 0;
+            let totalCollected = 0;
+            let totalPending = 0;
+            let countDepositPaid = 0;
+            let countFullyPaid = 0;
+
+            filtered.forEach(b => {
+                const total = Number(b.totalAmount) || 0;
+                const deposit = Number(b.depositAmount) || Math.round(total * ((Number(state.settings.depositPercentage) || 50) / 100));
+                totalStays += total;
+
+                if (b.balancePaid) {
+                    totalCollected += total;
+                    countFullyPaid++;
+                    if (b.depositPaid) countDepositPaid++;
+                } else if (b.depositPaid) {
+                    totalCollected += deposit;
+                    totalPending += Math.max(0, total - deposit);
+                    countDepositPaid++;
+                } else {
+                    totalPending += total;
+                }
+            });
+
+            return `
+                <div class="space-y-6 animate-fade-in">
+                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
+                            <span class="text-xs text-brown-600 font-semibold">Total estadías</span>
+                            <p class="font-display font-extrabold text-2xl text-brown-900 mt-1">${formatCurrency(totalStays)}</p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
+                            <span class="text-xs text-brown-600 font-semibold">Total cobrado</span>
+                            <p class="font-display font-extrabold text-2xl text-sage-600 mt-1">${formatCurrency(totalCollected)}</p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
+                            <span class="text-xs text-brown-600 font-semibold">Saldo pendiente</span>
+                            <p class="font-display font-extrabold text-2xl text-terracotta-600 mt-1">${formatCurrency(totalPending)}</p>
+                        </div>
+                        <div class="bg-white p-4 rounded-2xl border border-cream-300 shadow-xs">
+                            <span class="text-xs text-brown-600 font-semibold">Señas / Pagados total</span>
+                            <p class="font-display font-extrabold text-2xl text-brown-800 mt-1">${countDepositPaid} / ${countFullyPaid}</p>
+                        </div>
+                    </div>
+
+                    <div class="bg-white rounded-3xl p-5 border border-cream-300 shadow-xs space-y-3">
+                        <div class="flex items-center justify-between flex-wrap gap-2">
+                            <h4 class="font-display font-extrabold text-base text-brown-900">Filtrar por perrito</h4>
+                            <button type="button" onclick="clearIncomeDogFilter()" class="text-xs font-bold px-3 py-1.5 rounded-xl ${selectedIds.length === 0 ? 'bg-brown-800 text-white' : 'bg-cream-200 text-brown-800 hover:bg-cream-300'}">
+                                Todos (${validBookings.length})
+                            </button>
+                        </div>
+                        <div class="flex flex-wrap gap-2">
+                            ${validBookings.map(b => {
+                                const active = selectedIds.includes(b.id);
+                                return `
+                                    <button type="button" onclick="toggleIncomeDogFilter('${b.id}')" class="px-3 py-1.5 rounded-xl text-xs font-bold border transition ${active ? 'bg-terracotta-500 text-white border-terracotta-600' : 'bg-cream-50 text-brown-800 border-cream-300 hover:bg-cream-200'}">
+                                        🐶 ${b.dogName || 'Sin nombre'} (${formatFullDate(b.checkIn)})
+                                    </button>
+                                `;
+                            }).join('')}
+                        </div>
+                    </div>
+
+                    <div class="bg-white rounded-3xl p-4 sm:p-6 border border-cream-300 shadow-xs overflow-x-auto">
+                        <table class="w-full text-left text-xs sm:text-sm min-w-[680px]">
+                            <thead>
+                                <tr class="border-b border-cream-300 text-brown-600">
+                                    <th class="py-2.5 pr-3">Perrito / Tutor</th>
+                                    <th class="py-2.5 pr-3">Fechas / Adaptación</th>
+                                    <th class="py-2.5 pr-3">Total</th>
+                                    <th class="py-2.5 pr-3">Seña</th>
+                                    <th class="py-2.5 pr-3">Saldo</th>
+                                    <th class="py-2.5">Estado pago</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-cream-200">
+                                ${filtered.map(b => {
+                                    const total = Number(b.totalAmount) || 0;
+                                    const deposit = Number(b.depositAmount) || Math.round(total * ((Number(state.settings.depositPercentage) || 50) / 100));
+                                    const saldo = b.balancePaid ? 0 : (b.depositPaid ? Math.max(0, total - deposit) : total);
+                                    return `
+                                        <tr>
+                                            <td class="py-3 pr-3 font-bold text-brown-900">🐶 ${b.dogName || '-'} <span class="block text-xs font-normal text-brown-600">${b.ownerName || '-'}</span></td>
+                                            <td class="py-3 pr-3 text-brown-700">
+                                                ${formatFullDate(b.checkIn)} → ${formatFullDate(b.checkOut)}
+                                                ${b.adaptationEnabled ? `<span class="block text-[11px] text-terracotta-600 font-semibold">🐾 Adaptación: ${b.adaptationDate ? formatFullDate(b.adaptationDate) : 'Sí'}</span>` : ''}
+                                            </td>
+                                            <td class="py-3 pr-3 font-bold">${formatCurrency(total)}</td>
+                                            <td class="py-3 pr-3 ${b.depositPaid ? 'text-sage-600 font-bold' : 'text-amberstatus-600'}">${b.depositPaid ? '✅ ' : '⏳ '}${formatCurrency(deposit)}</td>
+                                            <td class="py-3 pr-3 font-bold ${saldo === 0 ? 'text-sage-600' : 'text-terracotta-600'}">${formatCurrency(saldo)}</td>
+                                            <td class="py-3">
+                                                ${b.balancePaid
+                                                    ? '<span class="px-2.5 py-1 rounded-full bg-sage-100 text-sage-600 text-[11px] font-bold">Pagado total</span>'
+                                                    : b.depositPaid
+                                                        ? '<span class="px-2.5 py-1 rounded-full bg-amberstatus-100 text-amberstatus-600 text-[11px] font-bold">Solo seña</span>'
+                                                        : '<span class="px-2.5 py-1 rounded-full bg-busystatus-100 text-busystatus-600 text-[11px] font-bold">Pendiente</span>'}
+                                            </td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            `;
+        }
+
         function renderAdminHostedDogs() {
             return `
                 <div class="space-y-5 animate-fade-in">
                     <div class="bg-white rounded-3xl p-5 sm:p-6 border border-cream-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
-                            <h3 class="font-display font-extrabold text-xl text-brown-900">🐶 Perritos alojados</h3>
-                            <p class="text-xs text-brown-600 mt-0.5">Cargá fotografías y fechas. Los perritos con estado <strong>Confirmada</strong> o <strong>En estadía</strong> aparecen automáticamente en la web pública cuando coinciden las fechas.</p>
+                            <h3 class="font-display font-extrabold text-xl text-brown-900">🐶 Datos de los perritos</h3>
+                            <p class="text-xs text-brown-600 mt-0.5">Ficha rápida de clientes: foto, nombre del perrito, dueño y número de WhatsApp (independiente de Reservas).</p>
                         </div>
                         <button onclick="openDogFormModal()" class="bg-terracotta-500 hover:bg-terracotta-600 text-white font-bold text-sm px-4 py-3 rounded-2xl shadow-sm flex items-center justify-center gap-2 shrink-0 transition">
                             <i data-lucide="plus" class="w-4 h-4"></i>
-                            Cargar Perrito y Foto
+                            Agregar Perrito
                         </button>
                     </div>
 
                     ${state.hostedDogs.length === 0 ? `
                         <div class="bg-white rounded-3xl p-8 border border-cream-300 text-center text-sm text-brown-600">
-                            Aún no cargaste perritos manualmente. Tocá "Cargar Perrito y Foto" para agregar uno.
+                            Aún no cargaste fichas de perritos.
                         </div>
                     ` : `
                         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                            ${state.hostedDogs.map(dog => `
-                                <div class="bg-white rounded-3xl p-4 border border-cream-300 shadow-xs flex items-center gap-4">
-                                    <img src="${dog.photoUrl || DEFAULT_DOGS_PHOTOS[0]}" alt="${dog.dogName}" class="w-20 h-20 rounded-2xl object-cover bg-cream-200 shrink-0">
-                                    <div class="flex-1 min-w-0">
-                                        <div class="flex items-center justify-between gap-1">
-                                            <h4 class="font-display font-extrabold text-base text-brown-900 truncate">${dog.dogName}</h4>
-                                        </div>
-                                        <p class="text-xs text-brown-600 mt-0.5">${formatFullDate(dog.checkIn)} → ${formatFullDate(dog.checkOut)}</p>
-                                        ${dog.lateCheckout ? `<span class="inline-block text-[10px] font-bold text-terracotta-600 mt-0.5">• Salida post 13:00 hs (+1 noche)</span>` : ''}
-                                        <div class="mt-1.5">${getStatusBadge(dog.status)}</div>
-                                        <div class="mt-2.5 flex items-center gap-2">
-                                            <button onclick="openDogFormModal('${dog.id}')" class="text-xs font-bold text-brown-700 hover:underline">Editar</button>
-                                            <span class="text-cream-300">|</span>
-                                            <button onclick="deleteHostedDog('${dog.id}')" class="text-xs font-bold text-busystatus-600 hover:underline">Eliminar</button>
+                            ${state.hostedDogs.map(dog => {
+                                const cleanWa = formatWhatsAppPhone(dog.whatsapp || '');
+                                return `
+                                    <div class="bg-white rounded-3xl p-4 border border-cream-300 shadow-xs flex items-center gap-4">
+                                        <img src="${dog.photoUrl || DEFAULT_DOGS_PHOTOS[0]}" alt="${dog.dogName}" class="w-20 h-20 rounded-2xl object-cover bg-cream-200 shrink-0">
+                                        <div class="flex-1 min-w-0">
+                                            <h4 class="font-display font-extrabold text-base text-brown-900 truncate">${dog.dogName || 'Sin nombre'}</h4>
+                                            <p class="text-xs text-brown-700 mt-0.5 truncate">Dueño: <strong>${dog.ownerName || '-'}</strong></p>
+                                            <p class="text-xs text-brown-600 mt-0.5 truncate">WA: ${cleanWa ? `+${cleanWa}` : '-'}</p>
+                                            <div class="mt-2.5 flex items-center gap-3">
+                                                ${cleanWa ? `<a href="https://wa.me/${cleanWa}" target="_blank" rel="noopener,noreferrer" class="text-xs font-bold text-sage-600 hover:underline">WhatsApp</a>` : ''}
+                                                <button onclick="openDogFormModal('${dog.id}')" class="text-xs font-bold text-brown-700 hover:underline">Editar</button>
+                                                <button onclick="deleteHostedDog('${dog.id}')" class="text-xs font-bold text-busystatus-600 hover:underline">Eliminar</button>
+                                            </div>
                                         </div>
                                     </div>
-                                </div>
-                            `).join('')}
+                                `;
+                            }).join('')}
                         </div>
                     `}
                 </div>
@@ -2730,17 +2697,6 @@
                 const ds = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
                 const occ = getDateOccupancy(ds);
 
-                const checkoutConfirmed = state.bookings.filter(b =>
-                    (b.status === 'confirmada' || b.status === 'en_estadia') &&
-                    b.checkOut === ds &&
-                    !occ.confirmedBookings.some(x => x.id === b.id)
-                );
-                const checkoutPending = state.bookings.filter(b =>
-                    (b.status === 'pendiente_confirmacion' || b.status === 'pendiente_sena') &&
-                    b.checkOut === ds &&
-                    !occ.pendingBookings.some(x => x.id === b.id)
-                );
-
                 let bg = "bg-white border-cream-300";
                 if (occ.isBlocked) bg = "bg-slate-200/80 border-slate-400";
                 else if (occ.isFull) bg = "bg-busystatus-100 border-busystatus-500/40";
@@ -2756,9 +2712,7 @@
                         <div class="space-y-0.5 mt-1 overflow-hidden">
                             ${occ.isBlocked ? `<span class="block text-[10px] font-bold text-slate-700 truncate">🚫 ${occ.isBlocked.reason}</span>` : ''}
                             ${occ.confirmedBookings.map(b => `<span class="block text-[10px] font-bold text-sage-600 truncate">🐶 ${b.dogName}</span>`).join('')}
-                            ${checkoutConfirmed.map(b => `<span class="block text-[10px] font-bold text-sage-600/80 truncate" title="Sale hoy (Check-out)">🐶 ${b.dogName} (sale)</span>`).join('')}
                             ${occ.pendingBookings.map(b => `<span class="block text-[10px] font-semibold text-amberstatus-600 truncate">⏳ ${b.dogName}</span>`).join('')}
-                            ${checkoutPending.map(b => `<span class="block text-[10px] font-semibold text-amberstatus-600/80 truncate" title="Sale hoy (Check-out)">⏳ ${b.dogName} (sale)</span>`).join('')}
                         </div>
                     </div>
                 `;
@@ -2768,44 +2722,31 @@
                 <div class="space-y-5 animate-fade-in">
                     <div class="bg-white rounded-3xl p-4 sm:p-6 border border-cream-300 shadow-xs">
                         <div class="flex items-center justify-between gap-2 mb-3">
-                            <div class="flex items-center gap-2 flex-wrap">
-                                <h3 class="font-display font-extrabold text-lg sm:text-xl text-brown-900">Calendario de Ocupación</h3>
-                                <span class="lg:hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cream-100 border border-cream-300 text-[10px] font-bold text-brown-700">
-                                    <i data-lucide="move-horizontal" class="w-3 h-3"></i> Deslizá a los lados
-                                </span>
-                            </div>
+                            <h3 class="font-display font-extrabold text-lg sm:text-xl text-brown-900">Calendario de Ocupación</h3>
                             <div class="flex items-center gap-1.5 shrink-0">
-                                <button onclick="changeAdminMonth(-1)" class="p-2 rounded-xl bg-cream-100 hover:bg-cream-200 text-brown-800">
-                                    <i data-lucide="chevron-left" class="w-4 h-4"></i>
-                                </button>
+                                <button onclick="changeAdminMonth(-1)" class="p-2 rounded-xl bg-cream-100 hover:bg-cream-200 text-brown-800"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
                                 <span class="font-display font-bold text-xs sm:text-sm min-w-[105px] sm:min-w-[120px] text-center">${MONTH_NAMES[month]} ${year}</span>
-                                <button onclick="changeAdminMonth(1)" class="p-2 rounded-xl bg-cream-100 hover:bg-cream-200 text-brown-800">
-                                    <i data-lucide="chevron-right" class="w-4 h-4"></i>
-                                </button>
+                                <button onclick="changeAdminMonth(1)" class="p-2 rounded-xl bg-cream-100 hover:bg-cream-200 text-brown-800"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
                             </div>
                         </div>
-
                         <div class="w-full overflow-x-auto pb-2">
                             <div class="min-w-[640px] lg:min-w-0">
                                 <div class="grid grid-cols-7 gap-1.5 mb-1.5 text-center">
                                     ${DAY_NAMES_SHORT.map(dn => `<div class="text-xs font-bold text-brown-600">${dn}</div>`).join('')}
                                 </div>
-                                <div class="grid grid-cols-7 gap-1.5">
-                                    ${cells}
-                                </div>
+                                <div class="grid grid-cols-7 gap-1.5">${cells}</div>
                             </div>
                         </div>
                     </div>
 
                     ${!compact ? `
                         <div class="bg-white rounded-3xl p-5 sm:p-6 border border-cream-300 shadow-xs">
-                            <h4 class="font-display font-extrabold text-lg text-brown-900 mb-3">Bloquear fechas manualmente (Vacaciones / Mantenimiento)</h4>
+                            <h4 class="font-display font-extrabold text-lg text-brown-900 mb-3">Bloquear fechas manualmente</h4>
                             <form onsubmit="handleBlockDateSubmit(event)" class="flex flex-col sm:flex-row gap-3">
                                 <input type="date" id="block-date-input" required class="px-4 py-2.5 rounded-xl bg-cream-50 border border-cream-300 text-sm">
-                                <input type="text" id="block-reason-input" placeholder="Motivo (ej. Vacaciones, Mantenimiento)" class="flex-1 px-4 py-2.5 rounded-xl bg-cream-50 border border-cream-300 text-sm">
+                                <input type="text" id="block-reason-input" placeholder="Motivo (ej. Vacaciones)" class="flex-1 px-4 py-2.5 rounded-xl bg-cream-50 border border-cream-300 text-sm">
                                 <button type="submit" class="bg-brown-800 hover:bg-brown-900 text-white font-bold text-sm px-5 py-2.5 rounded-xl transition">Bloquear fecha</button>
                             </form>
-
                             ${state.blockedDates.length > 0 ? `
                                 <div class="mt-4 flex flex-wrap gap-2">
                                     ${state.blockedDates.map(b => `
@@ -2829,7 +2770,6 @@
                     <form onsubmit="saveSettingsForm(event)" class="bg-white rounded-3xl p-5 sm:p-7 border border-cream-300 shadow-xs space-y-5">
                         <div>
                             <h3 class="font-display font-extrabold text-xl text-brown-900">Tarifas, Cupos y Datos Bancarios</h3>
-                            <p class="text-xs text-brown-600 mt-0.5">Cualquier cambio aquí actualiza automáticamente los cálculos y la página pública.</p>
                         </div>
 
                         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
@@ -2838,7 +2778,7 @@
                                 <input type="text" id="set-hotel-name" value="${s.hotelName}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                             </div>
                             <div>
-                                <label class="block text-xs font-bold text-brown-700 mb-1">Capacidad máxima simultánea (perritos)</label>
+                                <label class="block text-xs font-bold text-brown-700 mb-1">Capacidad máxima simultánea</label>
                                 <input type="number" id="set-capacity" min="1" max="50" value="${s.maxCapacity}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 font-bold">
                             </div>
                             <div>
@@ -2858,15 +2798,15 @@
                                 <input type="number" id="set-deposit" min="1" max="100" value="${s.depositPercentage}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 font-bold">
                             </div>
                             <div>
-                                <label class="block text-xs font-bold text-brown-700 mb-1">WhatsApp del Hotel (con cód. país)</label>
-                                <input type="text" id="set-whatsapp" value="${s.ownerWhatsapp}" placeholder="59170000000" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                                <label class="block text-xs font-bold text-brown-700 mb-1">WhatsApp del Hotel</label>
+                                <input type="text" id="set-whatsapp" value="${s.ownerWhatsapp}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                             </div>
                             <div>
-                                <label class="block text-xs font-bold text-brown-700 mb-1">Correo electrónico para notificaciones</label>
-                                <input type="email" id="set-email" value="${s.ownerEmail || ''}" placeholder="reservas@hotelcanino.com" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                                <label class="block text-xs font-bold text-brown-700 mb-1">Correo electrónico</label>
+                                <input type="email" id="set-email" value="${s.ownerEmail || ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                             </div>
                             <div>
-                                <label class="block text-xs font-bold text-brown-700 mb-1">Alias bancario para señas</label>
+                                <label class="block text-xs font-bold text-brown-700 mb-1">Alias bancario</label>
                                 <input type="text" id="set-alias" value="${s.bankAlias}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 font-mono font-bold">
                             </div>
                             <div>
@@ -2879,29 +2819,21 @@
                             </div>
                             <div class="sm:col-span-2">
                                 <label class="block text-xs font-bold text-brown-700 mb-1">Enlace de reseñas en Google Maps</label>
-                                <input type="url" id="set-maps-url" value="${s.googleMapsReviewUrl || ''}" placeholder="https://g.page/r/..." class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
+                                <input type="url" id="set-maps-url" value="${s.googleMapsReviewUrl || ''}" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300">
                             </div>
                             <div class="sm:col-span-2 lg:col-span-3">
-                                <label class="block text-xs font-bold text-brown-700 mb-1">Mensaje de reseña por WhatsApp (al finalizar estadía)</label>
+                                <label class="block text-xs font-bold text-brown-700 mb-1">Mensaje de reseña por WhatsApp</label>
                                 <textarea id="set-review-template" rows="3" class="w-full px-3.5 py-2.5 rounded-xl bg-cream-50 border border-cream-300 text-sm">${s.reviewMessageTemplate || DEFAULT_REVIEW_TEMPLATE}</textarea>
-                                <p class="text-[11px] text-brown-600 mt-1">
-                                    Variables disponibles: <code class="font-bold">{tutor}</code>, <code class="font-bold">{perrito}</code>, <code class="font-bold">{hotel}</code> y <code class="font-bold">{link_maps}</code>.
-                                </p>
                             </div>
                         </div>
 
-                        <div class="pt-2">
-                            <button type="submit" class="bg-brown-800 hover:bg-brown-900 text-white font-bold text-sm px-6 py-3 rounded-2xl shadow-sm transition">
-                                Guardar Configuración
-                            </button>
-                        </div>
+                        <button type="submit" class="bg-brown-800 hover:bg-brown-900 text-white font-bold text-sm px-6 py-3 rounded-2xl shadow-sm transition">
+                            Guardar Configuración
+                        </button>
                     </form>
 
                     <div class="bg-white rounded-3xl p-5 sm:p-7 border border-cream-300 shadow-xs space-y-4">
-                        <div>
-                            <h4 class="font-display font-extrabold text-lg text-brown-900">Fechas Especiales (Tarifa Doble 2x)</h4>
-                            <p class="text-xs text-brown-600 mt-0.5">Estas fechas multiplican x2 la tarifa por noche automáticamente (ej. Navidad 12-24/12-25 y Año Nuevo 12-31/01-01).</p>
-                        </div>
+                        <h4 class="font-display font-extrabold text-lg text-brown-900">Fechas Especiales (Tarifa Doble 2x)</h4>
                         <div class="flex flex-wrap gap-2">
                             ${s.specialDates.map(d => `
                                 <span class="inline-flex items-center gap-2 bg-terracotta-500/15 text-brown-900 border border-terracotta-500/30 text-xs font-bold px-3 py-1.5 rounded-xl">
@@ -2934,13 +2866,6 @@
                                     : 'Ingresá tus credenciales para gestionar reservas y estadías.'}
                             </p>
 
-                            ${state.sessionExpiredNotice ? `
-                                <div class="mt-4 bg-amberstatus-100 border border-amberstatus-500/40 text-amberstatus-600 rounded-2xl px-3.5 py-2.5 text-xs font-semibold flex items-center gap-2">
-                                    <i data-lucide="clock" class="w-4 h-4 shrink-0"></i>
-                                    <span>Sesión cerrada por inactividad (7 días). Tu correo sigue recordado.</span>
-                                </div>
-                            ` : ''}
-
                             <form onsubmit="handleAdminLogin(event)" class="mt-6 space-y-4">
                                 <div>
                                     <label class="block text-xs font-bold text-brown-700 mb-1">Correo electrónico</label>
@@ -2954,7 +2879,7 @@
                                     <input type="checkbox" id="admin-remember" ${state.rememberSessionChecked ? 'checked' : ''} class="mt-0.5 w-4 h-4 rounded accent-brown-800 cursor-pointer">
                                     <span class="text-xs text-brown-800 leading-snug">
                                         <strong class="block">Recordar sesión en este dispositivo</strong>
-                                        <span class="text-[11px] text-brown-600">Se mantiene abierta mientras la uses; si pasan 7 días sin actividad se cierra y solo te pedirá la contraseña.</span>
+                                        <span class="text-[11px] text-brown-600">Se mantiene abierta por 7 días de actividad.</span>
                                     </span>
                                 </label>
                                 <button type="submit" class="w-full bg-brown-800 hover:bg-brown-900 text-white font-bold py-3.5 rounded-2xl transition text-sm">
@@ -2975,7 +2900,8 @@
             const tabs = [
                 { id: 'dashboard', label: 'Dashboard', icon: 'layout-dashboard' },
                 { id: 'bookings', label: 'Reservas', icon: 'clipboard-list' },
-                { id: 'dogs', label: 'Perritos alojados', icon: 'dog' },
+                { id: 'income', label: 'Seguimiento de ingresos', icon: 'wallet' },
+                { id: 'dogs', label: 'Datos de los perritos', icon: 'dog' },
                 { id: 'calendar', label: 'Calendario y Bloqueos', icon: 'calendar' },
                 { id: 'settings', label: 'Tarifas y Config.', icon: 'settings' }
             ];
@@ -2983,6 +2909,7 @@
             let tabContent = '';
             if (state.adminTab === 'dashboard') tabContent = renderAdminDashboard();
             else if (state.adminTab === 'bookings') tabContent = renderAdminBookings();
+            else if (state.adminTab === 'income') tabContent = renderAdminIncome();
             else if (state.adminTab === 'dogs') tabContent = renderAdminHostedDogs();
             else if (state.adminTab === 'calendar') tabContent = renderAdminCalendar(false);
             else if (state.adminTab === 'settings') tabContent = renderAdminSettings();
