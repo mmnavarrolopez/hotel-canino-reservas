@@ -360,12 +360,22 @@
             const depositAmount = Math.round(totalAmount * (depositPct / 100));
             return { nights, rateUsed: rate, specialNightExtraRate, earlyCheckIn: Boolean(earlyCheckIn), earlyCheckInFee, totalNights, normalNightsCount, specialNightsCount, totalAmount, depositAmount, balanceAmount: totalAmount - depositAmount };
         }
+        function isCheckoutDay(booking, dateStr) {
+            return Boolean(booking && booking.checkOut === dateStr && !booking.lateCheckout);
+        }
         function getDateOccupancy(dateStr) {
             const isBlocked = state.blockedDates.find(b => b.date === dateStr);
-            const confirmedBookings = state.bookings.filter(b => (b.status === 'confirmada' || b.status === 'en_estadia') && getOccupiedNights(b.checkIn, b.checkOut, b.lateCheckout).includes(dateStr));
-            const pendingBookings = state.bookings.filter(b => (b.status === 'pendiente_confirmacion' || b.status === 'pendiente_sena') && getOccupiedNights(b.checkIn, b.checkOut, b.lateCheckout).includes(dateStr));
+            const confirmedBookings = state.bookings.filter(b => {
+                if (b.status !== 'confirmada' && b.status !== 'en_estadia') return false;
+                return getOccupiedNights(b.checkIn, b.checkOut, b.lateCheckout).includes(dateStr) || isCheckoutDay(b, dateStr);
+            });
+            const pendingBookings = state.bookings.filter(b => {
+                if (b.status !== 'pendiente_confirmacion' && b.status !== 'pendiente_sena') return false;
+                return getOccupiedNights(b.checkIn, b.checkOut, b.lateCheckout).includes(dateStr) || isCheckoutDay(b, dateStr);
+            });
+            const confirmedNightCount = confirmedBookings.filter(b => getOccupiedNights(b.checkIn, b.checkOut, b.lateCheckout).includes(dateStr)).length;
             const maxCap = Number(state.settings.maxCapacity) || 4;
-            return { isBlocked, confirmedBookings, pendingBookings, confirmedCount: confirmedBookings.length, pendingCount: pendingBookings.length, maxCap, isFull: confirmedBookings.length >= maxCap, isAvailable: !isBlocked && confirmedBookings.length < maxCap };
+            return { isBlocked, confirmedBookings, pendingBookings, confirmedCount: confirmedBookings.length, confirmedNightCount, pendingCount: pendingBookings.length, maxCap, isFull: confirmedNightCount >= maxCap, isAvailable: !isBlocked && confirmedNightCount < maxCap };
         }
         function isRangeAvailable(checkIn, checkOut, lateCheckout = false, ignoreBookingId = null) {
             const nights = getOccupiedNights(checkIn, checkOut, lateCheckout);
@@ -1076,10 +1086,11 @@
             const occ = getDateOccupancy(dateStr);
             const confirmedItems = occ.confirmedBookings.map(b => {
                 const cleanWa = resolveBookingWhatsApp(b);
+                const saleLabel = isCheckoutDay(b, dateStr) ? ' (sale)' : '';
                 return `
                     <div class="bg-sage-100/60 border border-sage-500/30 rounded-2xl p-3 flex items-center justify-between gap-2">
                         <div class="min-w-0">
-                            <p class="font-bold text-sm text-brown-900 truncate">🐶 ${b.dogName}</p>
+                            <p class="font-bold text-sm text-brown-900 truncate">🐶 ${b.dogName}${saleLabel}</p>
                             <p class="text-xs text-brown-700 truncate">${b.ownerName} • ${formatFullDate(b.checkIn)} → ${formatFullDate(b.checkOut)}</p>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
@@ -1091,10 +1102,11 @@
 
             const pendingItems = occ.pendingBookings.map(b => {
                 const cleanWa = resolveBookingWhatsApp(b);
+                const saleLabel = isCheckoutDay(b, dateStr) ? ' (sale)' : '';
                 return `
                     <div class="bg-amberstatus-100/70 border border-amberstatus-500/30 rounded-2xl p-3 flex items-center justify-between gap-2">
                         <div class="min-w-0">
-                            <p class="font-bold text-sm text-brown-900 truncate">⏳ ${b.dogName}</p>
+                            <p class="font-bold text-sm text-brown-900 truncate">⏳ ${b.dogName}${saleLabel}</p>
                             <p class="text-xs text-brown-700 truncate">${b.ownerName} • ${formatFullDate(b.checkIn)} → ${formatFullDate(b.checkOut)}</p>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
@@ -1478,12 +1490,14 @@
                 else if (occ.confirmedCount > 0) cardCls = 'bg-sage-100/75 border-sage-500/40';
                 else if (occ.pendingCount > 0) cardCls = 'bg-amberstatus-100/70 border-amberstatus-500/40';
 
-                const confirmedHtml = occ.confirmedBookings.map(b =>
-                    `<div class="flex items-center gap-1 text-[11px] font-semibold text-brown-900 leading-tight truncate"><span>🐶</span><span class="truncate">${b.dogName}</span></div>`
-                ).join('');
-                const pendingHtml = occ.pendingBookings.map(b =>
-                    `<div class="flex items-center gap-1 text-[11px] font-semibold text-amberstatus-600 leading-tight truncate"><span>⏳</span><span class="truncate">${b.dogName}</span></div>`
-                ).join('');
+                const confirmedHtml = occ.confirmedBookings.map(b => {
+                    const saleLabel = isCheckoutDay(b, ds) ? ' (sale)' : '';
+                    return `<div class="flex items-center gap-1 text-[11px] font-semibold text-brown-900 leading-tight truncate"><span>🐶</span><span class="truncate">${b.dogName}${saleLabel}</span></div>`;
+                }).join('');
+                const pendingHtml = occ.pendingBookings.map(b => {
+                    const saleLabel = isCheckoutDay(b, ds) ? ' (sale)' : '';
+                    return `<div class="flex items-center gap-1 text-[11px] font-semibold text-amberstatus-600 leading-tight truncate"><span>⏳</span><span class="truncate">${b.dogName}${saleLabel}</span></div>`;
+                }).join('');
 
                 cells += `
                     <button type="button" onclick="openAdminDayModal('${ds}')" class="min-h-[115px] p-2.5 rounded-2xl border ${cardCls} flex flex-col gap-1.5 text-left hover:shadow-md transition cursor-pointer">
