@@ -301,15 +301,12 @@
             const hasK = text.endsWith('k');
             if (hasK) text = text.slice(0, -1);
 
-            // Si empieza con punto o coma (ej: ",5" o ".5"), no adivinar
             if (/^[.,]\d+$/.test(text)) return 0;
 
-            // Miles clásicos con separador (ej: "45.000", "125.000", "1.250.000")
             if (/^\d{1,3}([.,]\d{3})+$/.test(text)) {
                 return parseInt(text.replace(/[.,]/g, ''), 10) || 0;
             }
 
-            // Separar parte entera y decimal (soporta "." o ",")
             const match = text.match(/^(\d+)(?:[.,](\d+))?$/);
             if (!match) return 0;
 
@@ -321,7 +318,6 @@
                 return Math.round(((intPart * factor + parseInt(decPart || '0', 10)) / factor) * 1000);
             }
 
-            // Formato corto argentino: ej. "45", "50", "125", "45.5", "125,5"
             if (intPart < 1000) {
                 if (!decPart) return intPart * 1000;
                 const cents = parseInt(decPart.padEnd(3, '0').slice(0, 3), 10) || 0;
@@ -939,7 +935,7 @@
             const details = calculateStayDetails(state.selectedCheckIn, state.selectedCheckOut, state.lateCheckout, normalizedInputRate || null, state.earlyCheckIn);
             const inputVal = state.clientCustomRate !== '' ? state.clientCustomRate : (Number(state.settings.nightlyRate) > 0 ? state.settings.nightlyRate : '');
             const hintText = String(inputVal || '').trim()
-                ? (normalizedInputRate > 0 ? `Se calculará como: ${formatCurrency(normalizedInputRate)} / noche` : (Number(state.settings.nightlyRate) > 0 ? `Se calculará como: ${formatCurrency(state.settings.nightlyRate)} / noche` : 'Escribí el monto con el número adelante (ej. 45, 45.5 o 45000).'))
+                ? (normalizedInputRate > 0 ? `Se calculará como: ${formatCurrency(normalizedInputRate)} / noche` : (Number(state.settings.nightlyRate) > 0 ? `Se calculará como: ${formatCurrency(normalizedInputRate)} / noche` : 'Escribí el monto con el número adelante (ej. 45, 45.5 o 45000).'))
                 : '';
 
             return `
@@ -978,6 +974,15 @@
                         </div>
                     </div>
                     <div><label class="block text-xs font-bold text-brown-800 mb-1">Observaciones</label><textarea id="req-notes" rows="2" class="w-full px-4 py-3 rounded-xl bg-cream-50 border border-cream-300 text-sm"></textarea></div>
+                    <details class="bg-cream-100 rounded-2xl border border-cream-300 p-3.5 text-xs text-brown-800 space-y-2">
+                        <summary class="font-bold text-brown-900 cursor-pointer">📌 Ver condiciones del servicio (Hotel Canino)</summary>
+                        <div class="pt-2 space-y-2 leading-relaxed">
+                            <p><strong>Check-in / Check-out:</strong> Ingreso desde el mediodía (si necesitás dejarlo antes de las 10:00 hs, aplica recargo de ${formatCurrency(getEffectiveEarlyFee())}; entre 10:00 y 13:00 hs se coordina). Salida hasta las 13:00 hs; si es después, se suma 1 noche adicional. En fechas especiales (Navidad y Año Nuevo) se cobra tarifa doble.</p>
+                            <p><strong>Alimentación y pertenencias:</strong> No incluye alimento; traer comida en porciones, horarios y, si querés, camita, mantita o juguete.</p>
+                            <p><strong>Convivencia y adaptación:</strong> Cuidado compartido (no perros reactivos). Antes de confirmar se solicita carnet de vacunación y, si corresponde, día de adaptación (4 hs, 14:00 a 18:00 hs, valor de referencia $25.000).</p>
+                            <p><strong>Reservas y seña:</strong> Seña del ${state.settings.depositPercentage}% para confirmar (obligatoria en temporada alta); el saldo restante se abona al ingreso.</p>
+                        </div>
+                    </details>
                     <label class="flex items-start gap-2.5 bg-cream-100 p-3 rounded-2xl border border-cream-300 text-xs cursor-pointer">
                         <input type="checkbox" id="req-terms" required class="mt-0.5 w-4 h-4 accent-brown-700">
                         <span>Leí y acepto las condiciones del servicio y la seña del ${state.settings.depositPercentage}%.</span>
