@@ -2344,7 +2344,6 @@
             }
         };
 
-        // Pestaña: Datos de los perritos (solo foto, nombre, dueño y número)
         window.openDogFormModal = function(dogId = null) {
             const dog = dogId ? state.hostedDogs.find(d => d.id === dogId) : null;
             const matchingBooking = dog
