@@ -2971,6 +2971,12 @@
             const month = state.adminMonth;
             const firstDay = new Date(year, month, 1).getDay();
             const daysInMonth = new Date(year, month + 1, 0).getDate();
+            const getMovementTag = (b, ds) => {
+                const tags = [];
+                if (b.checkIn === ds) tags.push('Entra');
+                if (b.checkOut === ds) tags.push('Sale');
+                return tags.length > 0 ? ` (${tags.join('/')})` : '';
+            };
 
             let cells = '';
             for (let i = 0; i < firstDay; i++) {
@@ -2995,8 +3001,8 @@
                         </div>
                         <div class="space-y-0.5 mt-1 overflow-hidden">
                             ${occ.isBlocked ? `<span class="block text-[10px] font-bold text-slate-700 truncate">🚫 ${occ.isBlocked.reason}</span>` : ''}
-                            ${occ.confirmedBookings.map(b => `<span class="block text-[10px] font-bold text-sage-600 truncate">🐶 ${b.dogName}</span>`).join('')}
-                            ${occ.pendingBookings.map(b => `<span class="block text-[10px] font-semibold text-amberstatus-600 truncate">⏳ ${b.dogName}</span>`).join('')}
+                            ${occ.confirmedBookings.map(b => `<span class="block text-[10px] font-bold text-sage-600 truncate">🐶 ${b.dogName}${getMovementTag(b, ds)}</span>`).join('')}
+                            ${occ.pendingBookings.map(b => `<span class="block text-[10px] font-semibold text-amberstatus-600 truncate">⏳ ${b.dogName}${getMovementTag(b, ds)}</span>`).join('')}
                         </div>
                     </div>
                 `;
